@@ -93,7 +93,7 @@ jobs:
           Compress-Archive -Path staging/* -DestinationPath "dist/$env:PACKAGE.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.package }}
+          name: ${{ env.PACKAGE }}
           path: dist/*
           if-no-files-found: error
 

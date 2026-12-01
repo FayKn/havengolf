@@ -43,3 +43,19 @@ Build an independent desktop frontend for the signed-in user's Portflow data. St
 - The **Open Portflow in browser** action launches the configured Canvas entry. A desktop session depends on confirmation from Portflow's API.
 
 Use the Brave walkthrough as the manual reference. Keep test fixtures and logs free of live account details, URL query strings, and authentication material.
+
+## Test collection walkthrough
+
+The HU Canvas page contains a form targeting the Portflow frame. It submits `POST https://portfolio.drieam.app/lti/open_id`. The resulting frame is cross-origin to Canvas. The public Portflow API advertises an OAuth token endpoint and resources for assessment snapshots, progress reviews, repository goals, statistics, and users. Its published surface does not document delegated desktop sign-in for a student or access to student collections. [Portflow Public API docs](https://developer.portflow.app/)
+
+The signed-in browser returned `200` for these GET requests under `/api/v1/portfolios/{portfolio}/collections/{collection}`:
+
+- Collection details at the base path.
+- Evidence at `/evidence`.
+- Goals at `/collection-goals`.
+- Comments at `/comments`.
+- Sharing information at `/shares`.
+
+In **Test collectie**, **Bewijsopties toevoegen → Voeg bewijs toe → Bestandsupload** opened a form asking for a name and a file. **Voeg bewijs toe** created the synthetic item **HavenGolf upload check**, opened its evidence page, and displayed the attachment content. Both the breadcrumb and the collection link identified Test collectie. The attachment contains only synthetic text. No write request payload or upload credential was captured. The collection read routes were observed in the first-party browser session.
+
+An app integration needs to retain Canvas sign-in and verify the target collection before a write. The browser test validates the attachment workflow and does not establish a supported API contract for file upload.
