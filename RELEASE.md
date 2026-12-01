@@ -1,7 +1,8 @@
-First desktop testing release for Open-ICT portfolio work.
+HavenGolf now opens on a connected HU dashboard for Canvas and Portflow.
 
-- Local collections, evidence, goals, feedback log and search.
-- Assessment snapshots with standalone HTML export and local workspace backups.
-- Open the live HU Portflow portfolio through Canvas in your system browser.
+- Pair the bundled Chromium companion with the HU Portflow tab after completing Canvas sign-in.
+- Read your Canvas profile, active courses and upcoming assignments.
+- Browse Portflow collections and load evidence from the desktop.
+- Keep existing drafts, attachments, snapshots and backups under Local drafts.
 
-Extract the archive for your system and open HavenGolf. All desktop builds are for testing. Live Portflow synchronization and institutional assessment are outside this release.
+See the bundled README for installation. The live connection is read-only. School authentication stays in the browser.

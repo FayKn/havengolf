@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>HavenGolf</title>
+<style>
+  body { box-sizing: border-box; width: 310px; padding: 18px; margin: 0; font: 14px/1.5 system-ui; color: #172347; background: #f5f7fc; }
+  h1 { font-size: 19px; margin: 0; }
+  input, button { box-sizing: border-box; width: 100%; padding: 9px; font: inherit; margin-top: 6px; border-radius: 6px; }
+  input { border: 1px solid #939db5; }
+  button { background: #3146b7; color: white; border: 0; cursor: pointer; }
+  #refresh, #disconnect { background: #e4e9fa; color: #172347; }
+</style>
+<h1>Connect to HavenGolf</h1>
+<p>Open the HU Portflow tab, then paste the pairing address from the desktop app.</p>
+<form>
+  <label for="address">Pairing address</label>
+  <input id="address" type="password" required autocomplete="off">
+  <button>Pair this tab</button>
+</form>
+<button id="refresh" type="button" hidden>Refresh paired tab</button>
+<button id="disconnect" type="button" hidden>Disconnect</button>
+<p id="status" role="status"></p>
+<script src="popup.js"></script>
+</html>

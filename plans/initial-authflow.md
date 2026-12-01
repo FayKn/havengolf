@@ -59,3 +59,9 @@ The signed-in browser returned `200` for these GET requests under `/api/v1/portf
 In **Test collectie**, **Bewijsopties toevoegen → Voeg bewijs toe → Bestandsupload** opened a form asking for a name and a file. **Voeg bewijs toe** created the synthetic item **HavenGolf upload check**, opened its evidence page, and displayed the attachment content. Both the breadcrumb and the collection link identified Test collectie. The attachment contains only synthetic text. No write request payload or upload credential was captured. The collection read routes were observed in the first-party browser session.
 
 An app integration needs to retain Canvas sign-in and verify the target collection before a write. The browser test validates the attachment workflow and does not establish a supported API contract for file upload.
+
+## Desktop browser pairing
+
+The updated desktop starts the supported HU Canvas launch in the user’s browser. A Chromium companion pairs one launch tab with a temporary loopback address. It uses the Canvas tab’s session for GET requests to `/api/v1/users/self/profile`, `/api/v1/courses`, and `/api/v1/users/self/upcoming_events`. In the signed-in HU browser, all three returned `200` with the expected profile or list shape.
+
+In the same tab, the companion observes allowlisted Portflow GET responses inside the LTI frame. A desktop evidence read is served by that frame. It accepts a collection ID from the last successful catalog response and uses the same browser session and headers, which remain inside the frame. The desktop receives only selected display fields. The loopback pairing is per desktop session, and live results are held in memory.

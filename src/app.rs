@@ -5,19 +5,27 @@ use chrono::Local;
 use eframe::egui::{self, Color32, Frame, Margin, RichText, Stroke, Ui};
 use uuid::Uuid;
 
-use crate::{export, model::*};
+use crate::{export, live, model::*};
 
-const INK: Color32 = Color32::from_rgb(27, 46, 39);
-const MUTED: Color32 = Color32::from_rgb(77, 101, 90);
-const GREEN: Color32 = Color32::from_rgb(29, 100, 75);
-const LIME: Color32 = Color32::from_rgb(218, 237, 177);
-const PAPER: Color32 = Color32::from_rgb(247, 247, 240);
-const LINE: Color32 = Color32::from_rgb(221, 227, 216);
+mod connected;
+
+const INK: Color32 = Color32::from_rgb(27, 35, 63);
+const MUTED: Color32 = Color32::from_rgb(83, 95, 128);
+const ACCENT: Color32 = Color32::from_rgb(57, 75, 186);
+const SOFT: Color32 = Color32::from_rgb(232, 236, 255);
+const PAPER: Color32 = Color32::from_rgb(245, 247, 252);
+const LINE: Color32 = Color32::from_rgb(221, 226, 239);
+const NAV: Color32 = Color32::from_rgb(21, 28, 54);
+const SUCCESS: Color32 = Color32::from_rgb(22, 111, 77);
 const ERROR: Color32 = Color32::from_rgb(160, 38, 40);
-const CANVAS: &str = "https://canvas.hu.nl/accounts/1/external_tools/1134";
+const CANVAS: &str = live::HU_LAUNCH;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Dashboard,
+    CanvasCourses,
+    Portflow,
+    Connect,
     Overview,
     Collection(Uuid),
     Evidence,
@@ -67,6 +75,12 @@ impl Remove {
 }
 
 enum Action {
+    StartPairing,
+    CopyPairing,
+    SelectCollection(String),
+    LoadEvidence(String),
+    Disconnect,
+    ExportCompanion,
     Page(Page),
     Edit(Editor),
     Remove(Remove),
@@ -78,6 +92,9 @@ enum Action {
 }
 
 pub struct App {
+    live: live::Connection,
+    companion_path: Option<PathBuf>,
+    selected_collection: Option<String>,
     workspace: Workspace,
     path: Option<PathBuf>,
     page: Page,
@@ -98,7 +115,7 @@ impl App {
         style.visuals.override_text_color = Some(INK);
         style.visuals.panel_fill = PAPER;
         style.visuals.window_fill = Color32::WHITE;
-        style.visuals.extreme_bg_color = Color32::from_rgb(235, 240, 232);
+        style.visuals.extreme_bg_color = Color32::from_rgb(234, 239, 251);
         style.interaction.selectable_labels = false;
         style.spacing.item_spacing = egui::vec2(10.0, 9.0);
         style.spacing.button_padding = egui::vec2(12.0, 7.0);
@@ -109,12 +126,41 @@ impl App {
         style
             .text_styles
             .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+        let mut fonts = egui::FontDefinitions::default();
+        for (name, data) in [
+            (
+                "fira",
+                include_bytes!("../assets/fonts/FiraSans-Regular.otf").as_slice(),
+            ),
+            (
+                "fira-semibold",
+                include_bytes!("../assets/fonts/FiraSans-SemiBold.otf").as_slice(),
+            ),
+        ] {
+            fonts
+                .font_data
+                .insert(name.into(), egui::FontData::from_static(data).into());
+        }
+        let proportional = fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap();
+        proportional.insert(0, "fira".into());
+        let mut headings = vec!["fira-semibold".into()];
+        headings.extend(proportional.iter().cloned());
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("heading".into()), headings);
+        ctx.set_fonts(fonts);
         ctx.set_style(style);
 
         let mut app = Self {
+            live: live::Connection::default(),
+            companion_path: None,
+            selected_collection: None,
             workspace: Workspace::default(),
             path,
-            page: Page::Overview,
+            page: Page::Dashboard,
             search: String::new(),
             editor: None,
             remove: None,
@@ -157,11 +203,48 @@ impl App {
         Ok(())
     }
 
-    fn apply(&mut self, action: Action) -> Result<()> {
+    fn apply(&mut self, action: Action, ctx: &egui::Context) -> Result<()> {
         match action {
+            Action::StartPairing => {
+                self.live.start(ctx)?;
+                self.page = Page::Connect;
+                self.search.clear();
+                self.copy_pairing(ctx)?;
+                open::that_detached(CANVAS)
+                    .context("Could not open Canvas. Open it in your Chromium browser.")?;
+            }
+            Action::CopyPairing => self.copy_pairing(ctx)?,
+            Action::SelectCollection(id) => {
+                self.selected_collection = Some(id.clone());
+                if !self.live.portfolio.evidence.contains_key(&id)
+                    && self.live.portfolio.loaded_collections
+                    && !self.live.has_pending_read()
+                {
+                    self.live.load_evidence(id)?;
+                }
+            }
+            Action::LoadEvidence(id) => self.live.load_evidence(id)?,
+            Action::Disconnect => {
+                self.live.stop();
+                self.message = Some(("Disconnected from the browser companion.".into(), false));
+            }
+            Action::ExportCompanion => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose where to save the browser companion")
+                    .pick_folder()
+                {
+                    let path = live::export_companion(&folder)?;
+                    self.companion_path = Some(path.clone());
+                    open::that_detached(&path)
+                        .context("Companion saved. Could not open its folder.")?;
+                }
+            }
             Action::Page(page) => {
                 self.page = page;
                 self.search.clear();
+                if self.message.as_ref().is_some_and(|(_, error)| !error) {
+                    self.message = None;
+                }
             }
             Action::Edit(editor) => {
                 ensure!(
@@ -228,30 +311,38 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.live.poll();
+        if self.live.has_pending_read() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         let mut action = None;
         let modal_open = self.editor.is_some() || self.remove.is_some() || self.restore.is_some();
-        let sidebar = Frame::new().fill(INK).inner_margin(Margin::same(18));
+        let sidebar = Frame::new().fill(NAV).inner_margin(Margin::same(17));
         egui::SidePanel::left("sidebar")
-            .exact_width(212.0)
+            .exact_width(218.0)
             .resizable(false)
             .frame(sidebar)
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!modal_open, |ui| self.navigation(ui, &mut action));
             });
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(PAPER).inner_margin(Margin::same(26)))
+            .frame(Frame::new().fill(PAPER).inner_margin(Margin::same(29)))
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!modal_open, |ui| {
                     self.toolbar(ui, &mut action);
                     if let Some((message, error)) = &self.message {
-                        ui.label(RichText::new(message).color(if *error { ERROR } else { GREEN }));
+                        ui.label(RichText::new(message).color(if *error {
+                            ERROR
+                        } else {
+                            SUCCESS
+                        }));
                     }
                     ui.add_space(12.0);
                     egui::ScrollArea::vertical()
                         .id_salt(("main", self.page_key()))
                         .show(ui, |ui| {
                             ui.set_max_width(ui.available_width().min(1100.0));
-                            if self.search.trim().is_empty() {
+                            if self.page.is_live() || self.search.trim().is_empty() {
                                 self.content(ui, &mut action);
                             } else {
                                 self.results(ui, &mut action);
@@ -260,7 +351,7 @@ impl eframe::App for App {
                 });
             });
         if let Some(action) = action
-            && let Err(error) = self.apply(action)
+            && let Err(error) = self.apply(action, ctx)
         {
             self.message = Some((format!("{error:#}"), true));
         }
@@ -271,6 +362,10 @@ impl eframe::App for App {
 impl App {
     fn page_key(&self) -> String {
         match self.page {
+            Page::Dashboard => "dashboard".into(),
+            Page::CanvasCourses => "canvas courses".into(),
+            Page::Portflow => "portflow".into(),
+            Page::Connect => "connection".into(),
             Page::Collection(id) => id.to_string(),
             Page::Overview => "overview".into(),
             Page::Evidence => "evidence".into(),
@@ -282,15 +377,46 @@ impl App {
     }
 
     fn navigation(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        ui.label(RichText::new("HavenGolf").size(27.0).strong().color(LIME));
-        ui.label(
-            RichText::new("Learning portfolio")
-                .size(13.0)
-                .color(Color32::from_rgb(194, 214, 203)),
-        );
-        ui.add_space(19.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 9.0, Color32::from_rgb(123, 146, 255));
+            let center = rect.center();
+            for offset in [-5.0, 4.0] {
+                ui.painter().line_segment(
+                    [
+                        center + egui::vec2(-7.0, offset + 4.0),
+                        center + egui::vec2(7.0, offset - 4.0),
+                    ],
+                    Stroke::new(2.5_f32, NAV),
+                );
+            }
+            ui.label(display("HavenGolf", 23.0).color(Color32::WHITE));
+        });
+        ui.add_space(24.0);
+        nav_group(ui, "HOGESCHOOL UTRECHT");
         for (page, label) in [
-            (Page::Overview, "Overview"),
+            (Page::Dashboard, "Dashboard"),
+            (Page::CanvasCourses, "Canvas courses"),
+            (Page::Portflow, "Portflow portfolio"),
+            (Page::Connect, "Connection"),
+        ] {
+            if nav_button(ui, label, page == self.page) {
+                *action = Some(Action::Page(page));
+            }
+        }
+        ui.add_space(17.0);
+        ui.separator();
+        if self.page.is_live() {
+            if nav_button(ui, "Local drafts", false) {
+                *action = Some(Action::Page(Page::Overview));
+            }
+            return;
+        }
+
+        nav_group(ui, "LOCAL DRAFTS");
+        for (page, label) in [
+            (Page::Overview, "Draft overview"),
             (Page::Evidence, "Evidence"),
             (Page::Goals, "Learning goals"),
             (Page::Feedback, "Feedback log"),
@@ -303,7 +429,7 @@ impl App {
         }
         ui.add_space(17.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("COLLECTIONS").size(12.0).strong().color(LIME));
+            nav_group(ui, "DRAFT COLLECTIONS");
             if ui.button("+").on_hover_text("New collection").clicked() {
                 *action = Some(Action::Edit(new_collection()));
             }
@@ -322,18 +448,26 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 179.0).clamp(135.0, 390.0);
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .desired_width(width)
-                    .hint_text("Search your workspace")
-                    .id_salt("search"),
-            );
-            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
-                search.request_focus();
+            if self.page.searchable() {
+                let width = (ui.available_width() - 179.0).clamp(135.0, 390.0);
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .desired_width(width)
+                        .hint_text(if self.page.is_live() {
+                            "Filter this view"
+                        } else {
+                            "Search drafts"
+                        })
+                        .id_salt("search"),
+                );
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
+                    search.request_focus();
+                }
+            } else {
+                ui.label(display("OPEN-ICT", 13.0).color(MUTED));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                trigger(ui.button("Open HU Portflow"), action, || {
+                trigger(ui.button("Open HU Canvas  ↗"), action, || {
                     Action::OpenLink(CANVAS.into())
                 });
             });
@@ -344,9 +478,13 @@ impl App {
     fn content(&self, ui: &mut Ui, action: &mut Option<Action>) {
         let portfolio = &self.workspace.portfolio;
         match self.page {
+            Page::Dashboard => self.dashboard(ui, action),
+            Page::CanvasCourses => self.canvas_courses(ui, action),
+            Page::Portflow => self.portflow(ui, action),
+            Page::Connect => self.connection(ui, action),
             Page::Overview => {
-                card(ui, LIME, |ui| {
-                    title(ui, "Your learning portfolio");
+                card(ui, SOFT, |ui| {
+                    title(ui, "Draft workspace");
                     muted(
                         ui,
                         "Collect evidence, reflect on your work and prepare for assessment.",
@@ -1095,28 +1233,44 @@ fn trigger(response: egui::Response, action: &mut Option<Action>, next: impl FnO
 }
 
 fn primary(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(GREEN))
+    ui.add(egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(ACCENT))
+}
+
+fn nav_group(ui: &mut Ui, label: &str) {
+    ui.label(display(label, 11.0).color(Color32::from_rgb(166, 178, 215)));
 }
 
 fn nav_button(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let text = if selected { INK } else { Color32::WHITE };
-    let fill = if selected {
-        LIME
+    let text = if selected {
+        Color32::WHITE
     } else {
-        Color32::from_rgb(39, 61, 52)
+        Color32::from_rgb(201, 210, 235)
     };
-    ui.add_sized(
-        [ui.available_width(), 31.0],
+    let fill = if selected {
+        Color32::from_rgb(54, 68, 130)
+    } else {
+        NAV
+    };
+    let width = ui.available_width();
+    let response = ui.add(
         egui::Button::new(RichText::new(label).color(text))
             .fill(fill)
             .stroke(Stroke::NONE)
+            .corner_radius(6)
+            .min_size(egui::vec2(width, 31.0))
             .truncate(),
-    )
-    .clicked()
+    );
+    response.clicked()
+}
+
+fn display(value: impl Into<String>, size: f32) -> RichText {
+    RichText::new(value.into())
+        .family(egui::FontFamily::Name("heading".into()))
+        .size(size)
 }
 
 fn title(ui: &mut Ui, value: &str) {
-    ui.heading(RichText::new(value).size(34.0).strong());
+    ui.heading(display(value, 38.0));
 }
 
 fn muted(ui: &mut Ui, value: impl Into<String>) {
