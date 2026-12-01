@@ -98,6 +98,7 @@ impl App {
         style.visuals.override_text_color = Some(INK);
         style.visuals.panel_fill = PAPER;
         style.visuals.window_fill = Color32::WHITE;
+        style.visuals.extreme_bg_color = Color32::from_rgb(235, 240, 232);
         style.interaction.selectable_labels = false;
         style.spacing.item_spacing = egui::vec2(10.0, 9.0);
         style.spacing.button_padding = egui::vec2(12.0, 7.0);
