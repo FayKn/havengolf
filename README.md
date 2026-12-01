@@ -6,17 +6,17 @@ A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow c
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. HavenGolf closes the dedicated sign-in window, reconnects in a windowless browser, and opens **Portfolio**.
+3. Complete the institution’s normal sign-in. HavenGolf closes its dedicated sign-in tab after Portflow responds and attempts to reuse the browser session windowlessly.
 
-This build uses a new dedicated browser profile. Sign in once after switching to it. The profile can reuse your HU session on subsequent launches. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio from memory.
+If HU requires verification again, open **Settings → Portflow connection** and choose **Keep sign-in tab open** or pair a tab you are already signed in to. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio from memory.
 
 ### Connect through an existing browser
 
 Use this option if Brave or Chromium is unavailable or you prefer to reuse your normal browser profile.
 
 1. In Brave, Chrome or Edge, open **Extensions**, turn on **Developer mode**, and choose **Load unpacked**. Select the bundled **HavenGolf Browser Companion** folder.
-2. In HavenGolf open **Settings → Portflow connection → Use an existing browser → Start pairing**. Open [HU Portflow](https://canvas.hu.nl/accounts/1/external_tools/1134) in that browser and finish signing in.
-3. Open the HavenGolf companion on the Portflow tab, paste the address from the app and choose **Pair this tab**.
+2. In HavenGolf open **Settings → Portflow connection → Use an existing browser → Start pairing**. Switch to your signed-in [HU Portflow](https://canvas.hu.nl/accounts/1/external_tools/1134) tab.
+3. Open the HavenGolf companion on that tab, paste the address from the app and choose **Pair this tab**. If the companion was installed after the tab opened and the portfolio stays empty, choose **Refresh Portflow** in the companion.
 
 ### Live access
 

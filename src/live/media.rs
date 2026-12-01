@@ -26,7 +26,7 @@ pub(super) enum Command {
         title: String,
     },
     ShowBrowser,
-    CloseBrowser,
+    CloseSignInTab,
 }
 
 impl Command {
@@ -184,8 +184,8 @@ impl Connection {
 
     pub fn show_browser(&self) -> Result<()> {
         ensure!(
-            !self.managing_browser(),
-            "The managed session is windowless"
+            self.can_show_browser(),
+            "A visible Portflow tab is unavailable"
         );
         self.bridge
             .as_ref()

@@ -49,8 +49,11 @@ enum Event {
     Hello {
         #[serde(default)]
         protocol: u32,
+        #[serde(default)]
+        managed_browser: bool,
     },
     Disconnect,
+    BrowserSignInRequired,
     PortflowProfile {
         name: String,
     },
@@ -168,10 +171,12 @@ impl Portfolio {
 }
 
 enum BrowserMode {
-    SignIn,
+    SignIn { windowless: bool },
     Closing(Instant),
     Connecting(Instant),
     Background,
+    EndingBackground(Instant),
+    BrowserTab,
 }
 
 struct BrowserSession {
@@ -182,7 +187,11 @@ struct BrowserSession {
 
 impl Drop for BrowserSession {
     fn drop(&mut self) {
-        if self.child.try_wait().is_ok_and(|status| status.is_none()) {
+        if matches!(
+            self.mode,
+            BrowserMode::Connecting(_) | BrowserMode::Background | BrowserMode::EndingBackground(_)
+        ) && self.child.try_wait().is_ok_and(|status| status.is_none())
+        {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -210,16 +219,21 @@ impl Connection {
         Ok(())
     }
 
-    pub fn start_managed(&mut self, ctx: &eframe::egui::Context, data_dir: &Path) -> Result<()> {
+    pub fn start_managed(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        data_dir: &Path,
+        windowless: bool,
+    ) -> Result<()> {
+        self.stop();
         let browser = ManagedBrowser::prepare(data_dir)?;
         let bridge = Bridge::start(ctx.clone(), Some(&browser))?;
         let launch = bridge.launch.as_deref().context("Missing sign-in launch")?;
         let child = browser.open(launch, false)?;
-        self.stop();
         self.managed = Some(BrowserSession {
             browser,
             child,
-            mode: BrowserMode::SignIn,
+            mode: BrowserMode::SignIn { windowless },
         });
         self.bridge = Some(bridge);
         Ok(())
@@ -235,60 +249,90 @@ impl Connection {
 
     pub fn connected(&self) -> bool {
         self.portfolio.profile.is_some()
-            && self
-                .managed
-                .as_ref()
-                .is_none_or(|session| matches!(session.mode, BrowserMode::Background))
+            && self.managed.as_ref().is_none_or(|session| {
+                matches!(
+                    session.mode,
+                    BrowserMode::Background | BrowserMode::BrowserTab
+                )
+            })
     }
 
     pub fn managing_browser(&self) -> bool {
         self.managed.is_some()
     }
 
+    pub fn can_show_browser(&self) -> bool {
+        self.connected()
+            && self
+                .managed
+                .as_ref()
+                .is_none_or(|session| matches!(session.mode, BrowserMode::BrowserTab))
+    }
+
     pub fn handoff_in_progress(&self) -> bool {
         self.managed.as_ref().is_some_and(|session| {
             matches!(
                 session.mode,
-                BrowserMode::Closing(_) | BrowserMode::Connecting(_)
+                BrowserMode::Closing(_)
+                    | BrowserMode::Connecting(_)
+                    | BrowserMode::EndingBackground(_)
             )
         })
     }
 
-    fn poll_browser(&mut self) -> Result<()> {
+    fn poll_browser(&mut self, ctx: &eframe::egui::Context) -> Result<()> {
         let Some(session) = self.managed.as_mut() else {
             return Ok(());
         };
         let exited = session.child.try_wait()?.is_some();
         match session.mode {
-            BrowserMode::Closing(started)
-                if exited || started.elapsed() > Duration::from_secs(3) =>
+            BrowserMode::SignIn { windowless }
+                if self.portfolio.profile.is_some()
+                    && (!windowless || self.portfolio.id.is_some()) =>
             {
-                // Chromium can remain running on macOS after its last window closes.
-                if !exited {
-                    session.child.kill()?;
-                    session.child.wait()?;
+                if windowless && !exited {
+                    if let Some(bridge) = &self.bridge {
+                        bridge.queue(Command::CloseSignInTab)?;
+                        session.mode = BrowserMode::Closing(Instant::now());
+                    }
+                } else {
+                    session.mode = BrowserMode::BrowserTab;
                 }
-                let launch = self
-                    .bridge
-                    .as_ref()
-                    .and_then(|bridge| bridge.launch.as_deref())
-                    .context(
-                        "The Portflow session ended before the background browser could start",
-                    )?;
-                let child = session
-                    .browser
-                    .open(&format!("{launch}?background=1"), true)?;
+            }
+            BrowserMode::Closing(_) if exited => {
+                // A fresh bridge makes responses from the previous browser obsolete.
+                let bridge = Bridge::start(ctx.clone(), Some(&session.browser))?;
+                let launch = bridge
+                    .launch
+                    .as_deref()
+                    .context("Missing windowless launch")?;
+                let child = session.browser.open(launch, true)?;
                 session.child = child;
                 session.mode = BrowserMode::Connecting(Instant::now());
                 self.portfolio = Portfolio::default();
                 self.paired = false;
+                self.bridge = Some(bridge);
+            }
+            BrowserMode::Closing(started) if started.elapsed() > Duration::from_secs(10) => {
+                anyhow::bail!(
+                    "The sign-in browser did not quit on its own. Connect using a browser tab."
+                );
             }
             BrowserMode::Connecting(started) if started.elapsed() > Duration::from_secs(23) => {
                 anyhow::bail!(
-                    "Portflow did not reconnect in the windowless browser. Sign in again to retry."
+                    "Portflow did not reconnect windowlessly. Connect using a browser tab."
                 );
             }
-            _ if exited => anyhow::bail!("The Portflow browser closed. Sign in to reconnect."),
+            BrowserMode::EndingBackground(started)
+                if exited || started.elapsed() > Duration::from_secs(3) =>
+            {
+                anyhow::bail!(
+                    "HU requires verification in a browser window. Pair an existing Portflow tab or keep the sign-in tab open."
+                );
+            }
+            BrowserMode::Connecting(_) | BrowserMode::Background if exited => {
+                anyhow::bail!("The windowless browser closed. Connect using a browser tab.");
+            }
             _ => {}
         }
         Ok(())
@@ -363,7 +407,7 @@ impl Connection {
         }
     }
 
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self, ctx: &eframe::egui::Context) {
         if let Some(media) = &self.media
             && media.since.elapsed() >= Duration::from_secs(150)
         {
@@ -389,24 +433,31 @@ impl Connection {
             .and_then(|bridge| bridge.incoming.try_recv().ok())
         {
             match event {
-                Event::Hello { protocol } => {
-                    self.paired = protocol == PROTOCOL;
-                    self.needs_companion_update = protocol != PROTOCOL;
+                Event::Hello {
+                    protocol,
+                    managed_browser,
+                } => {
+                    self.paired =
+                        supports_companion(protocol, managed_browser, self.managing_browser());
+                    self.needs_companion_update = !self.paired;
                 }
                 Event::Disconnect if !self.handoff_in_progress() => self.stop(),
                 Event::PortflowProfile { name } if self.paired => {
                     self.portfolio.profile = Some(name);
-                    if let Some(session) = &mut self.managed {
-                        match session.mode {
-                            BrowserMode::SignIn => {
-                                if let Some(bridge) = &self.bridge
-                                    && bridge.queue(Command::CloseBrowser).is_ok()
-                                {
-                                    session.mode = BrowserMode::Closing(Instant::now());
-                                }
-                            }
-                            BrowserMode::Connecting(_) => session.mode = BrowserMode::Background,
-                            _ => {}
+                }
+                Event::BrowserSignInRequired => {
+                    if let Some(session) = &mut self.managed
+                        && matches!(
+                            session.mode,
+                            BrowserMode::Connecting(_) | BrowserMode::Background
+                        )
+                    {
+                        session.mode = BrowserMode::EndingBackground(Instant::now());
+                        self.portfolio = Portfolio::default();
+                        self.clear_requests();
+                        if self.media_busy() {
+                            self.clear_media();
+                            self.media_result = Some(MediaResult::Failed(MediaError::Session));
                         }
                     }
                 }
@@ -509,7 +560,13 @@ impl Connection {
                 _ => {}
             }
         }
-        if let Err(error) = self.poll_browser() {
+        if let Some(session) = &mut self.managed
+            && matches!(session.mode, BrowserMode::Connecting(_))
+            && self.portfolio.profile.is_some()
+        {
+            session.mode = BrowserMode::Background;
+        }
+        if let Err(error) = self.poll_browser(ctx) {
             self.stop();
             self.browser_error = Some(format!("{error:#}"));
         }
@@ -657,7 +714,8 @@ async fn receive(
     if key != state.key {
         return StatusCode::UNAUTHORIZED;
     }
-    let unsupported = matches!(&event, Event::Hello { protocol } if *protocol != PROTOCOL);
+    let unsupported = matches!(&event, Event::Hello { protocol, managed_browser }
+        if !supports_companion(*protocol, *managed_browser, state.proof.is_some()));
     if state.sender.try_send(event).is_err() {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -667,6 +725,10 @@ async fn receive(
     } else {
         StatusCode::NO_CONTENT
     }
+}
+
+fn supports_companion(protocol: u32, managed_browser: bool, expect_managed: bool) -> bool {
+    protocol == PROTOCOL && managed_browser == expect_managed
 }
 
 async fn upload_bytes(
@@ -737,11 +799,11 @@ pub fn export_companion(parent: &Path) -> Result<std::path::PathBuf> {
     // Reserve a new directory so loading the companion can never overwrite user files.
     std::fs::create_dir(&directory)
         .context("Choose a folder without an existing HavenGolf Browser Companion directory")?;
-    write_companion(&directory, None)?;
+    write_companion(&directory, None, false)?;
     Ok(directory)
 }
 
-fn write_companion(directory: &Path, managed_key: Option<&str>) -> Result<()> {
+fn write_companion(directory: &Path, managed_key: Option<&str>, background: bool) -> Result<()> {
     for (name, contents) in [
         ("bootstrap.js", include_str!("../browser/bootstrap.js")),
         ("popup.html", include_str!("../browser/popup.html")),
@@ -767,6 +829,22 @@ fn write_companion(directory: &Path, managed_key: Option<&str>) -> Result<()> {
             .as_array_mut()
             .context("Browser manifest has no permissions")?
             .push(serde_json::json!("debugger"));
+        if background {
+            manifest["permissions"]
+                .as_array_mut()
+                .context("Browser manifest has no permissions")?
+                .extend([
+                    serde_json::json!("declarativeNetRequest"),
+                    serde_json::json!("webNavigation"),
+                ]);
+            manifest["declarative_net_request"] = serde_json::json!({
+                "rule_resources": [{"id": "windowless", "enabled": true, "path": "windowless-rules.json"}],
+            });
+            crate::model::write_atomic(
+                &directory.join("windowless-rules.json"),
+                include_bytes!("../browser/windowless-rules.json"),
+            )?;
+        }
         manifest["content_scripts"]
             .as_array_mut()
             .context("Browser manifest has no scripts")?
@@ -777,7 +855,7 @@ fn write_companion(directory: &Path, managed_key: Option<&str>) -> Result<()> {
             }));
         crate::model::write_atomic(
             &directory.join("managed.js"),
-            format!("globalThis.havengolfManagedKey = {key:?};\n").as_bytes(),
+            format!("globalThis.havengolfManagedKey = {key:?};\nglobalThis.havengolfWindowless = {background};\n").as_bytes(),
         )?;
         crate::model::write_atomic(
             &directory.join("manifest.json"),
@@ -821,7 +899,7 @@ mod tests {
     fn poll_until(connection: &mut Connection, condition: impl Fn(&Connection) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            connection.poll();
+            connection.poll(&eframe::egui::Context::default());
             if condition(connection) {
                 return;
             }

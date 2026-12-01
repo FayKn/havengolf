@@ -276,7 +276,7 @@ impl App {
                     trigger(primary(ui, "Open portfolio"), action, || {
                         Action::Page(Page::Portflow)
                     });
-                    if !self.live.managing_browser() {
+                    if self.live.can_show_browser() {
                         trigger(ui.button("Show Portflow browser  ↗"), action, || {
                             Action::ShowBrowser
                         });
@@ -301,7 +301,7 @@ impl App {
                     if handoff {
                         "Moving your Portflow session into HavenGolf."
                     } else {
-                        "Complete HU sign-in in the browser window. It closes when Portflow is ready."
+                        "Complete HU sign-in in your browser."
                     },
                 );
                 trigger(ui.button("Cancel sign-in"), action, || Action::Disconnect);
@@ -311,8 +311,13 @@ impl App {
                     ui,
                     "Opens a dedicated Brave or Chromium window that closes after sign-in.",
                 );
-                trigger(primary(ui, "Open sign-in window  ↗"), action, || {
-                    Action::ManagedSignIn
+                ui.horizontal_wrapped(|ui| {
+                    trigger(primary(ui, "Open sign-in window  ↗"), action, || {
+                        Action::ManagedSignIn
+                    });
+                    trigger(ui.button("Keep sign-in tab open"), action, || {
+                        Action::SignInWithBrowserTab
+                    });
                 });
             }
         });

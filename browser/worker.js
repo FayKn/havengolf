@@ -2,7 +2,7 @@ importScripts("managed.js");
 
 const launch = "https://canvas.hu.nl/accounts/1/external_tools/1134";
 const portflowOrigins = new Set(["https://portfolio.drieam.app", "https://app.portflow.app"]);
-const launchPath = url => typeof url === "string" && url.split(/[?#]/)[0] === launch;
+const launchPath = url => typeof url === "string" && url.split(/[?#]/)[0].replace(/\/$/, "") === launch;
 const previewLimit = 700000;
 let previous = Promise.resolve();
 let channel;
@@ -81,15 +81,14 @@ function openChannel(pairing, frame, attempt = 0) {
     let command;
     try { command = JSON.parse(event.data); } catch { return; }
     try {
-      if (command.kind === "close_browser") {
-        if (pairing.managed && !pairing.background) {
-          const windows = await chrome.windows.getAll();
-          await Promise.all(windows.map(window => chrome.windows.remove(window.id)));
+      if (command.kind === "close_sign_in_tab") {
+        if (pairing.managed && !pairing.background && launchPath((await chrome.tabs.get(pairing.tabId)).url)) {
+          await chrome.tabs.remove(pairing.tabId);
         }
         return;
       }
       if (command.kind === "show_browser") {
-        if (pairing.managed) return;
+        if (pairing.background) return;
         const tab = await chrome.tabs.get(pairing.tabId);
         await chrome.windows.update(tab.windowId, { state: "normal", focused: true });
         await chrome.tabs.update(tab.id, { active: true });
@@ -156,10 +155,9 @@ async function managedPair(sender) {
   const key = await crypto.subtle.importKey("raw", text.encode(localKey), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const signature = Uint8Array.from(proof.match(/../g), byte => parseInt(byte, 16));
   if (!await crypto.subtle.verify("HMAC", key, signature, text.encode(address))) return {};
-  const pairing = { address, tabId: sender.tab.id, managed: true,
-    background: page.searchParams.get("background") === "1" };
-  const response = await post(pairing, { kind: "hello", protocol: 4 });
-  if (response.status !== 204) return { message: "This sign-in attempt expired. Start a new one in HavenGolf." };
+  const pairing = { address, tabId: sender.tab.id, managed: true, background: Boolean(globalThis.havengolfWindowless) };
+  const response = await post(pairing, { kind: "hello", protocol: 4, managed_browser: true });
+  if (response.status !== 204) return { message: "HavenGolf could not pair. Close this tab and check the connection settings in the app." };
   closeChannel();
   await chrome.storage.session.set({ pairing });
   return { proceed: true };
@@ -189,8 +187,10 @@ async function handle(message, sender) {
       if (!response.ok) return { message: "Pairing expired. Start a new connection in HavenGolf." };
       closeChannel();
       await chrome.storage.session.set({ pairing: next });
-      await chrome.tabs.reload(tab.id);
-      return { message: "Paired. Sign in if Canvas prompts you." };
+      const replayed = await chrome.tabs.sendMessage(tab.id, { type: "portflow_replay" }).catch(() => undefined);
+      return { message: replayed?.ready ?
+        "Portflow session shared with HavenGolf." :
+        "Paired. Choose Refresh Portflow if your portfolio doesn’t appear in HavenGolf." };
     }
     if (message.type === "refresh" && pairing?.tabId === tab.id) {
       try {
@@ -219,7 +219,7 @@ async function handle(message, sender) {
   if (isResult && (pairing.frameId !== sender.frameId || pairing.documentId !== sender.documentId)) return {};
   if (data.kind === "portflow_preview") {
     const { text, image, clip } = data.capture;
-    const rendered = !image && pairing.background &&
+    const rendered = !image && pairing.managed &&
       await renderPreview(pairing, sender.frameId, clip).catch(() => null);
     if (image || rendered || text) {
       data.capture = { text, image: image || rendered || null };
@@ -266,3 +266,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   closeChannel();
   try { await post(pairing, { kind: "portflow_unavailable" }); } catch { /* desktop closed */ }
 });
+
+if (globalThis.havengolfWindowless) {
+  chrome.webNavigation.onErrorOccurred.addListener(async ({ tabId, frameId, error }) => {
+    if (frameId !== 0 || !error.endsWith("ERR_BLOCKED_BY_CLIENT")) return;
+    const { pairing } = await chrome.storage.session.get("pairing");
+    if (pairing?.tabId !== tabId) return;
+    await post(pairing, { kind: "browser_sign_in_required" }).catch(() => {});
+    await chrome.tabs.remove(tabId).catch(() => {});
+  });
+}

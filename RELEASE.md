@@ -1,7 +1,7 @@
-Windowless Portflow sessions and rendered evidence previews.
+HU sign-in and pairing fixes.
 
-- HavenGolf closes the dedicated sign-in window automatically and reconnects in a windowless browser.
-- Preview images, the first rendered view of documents, and selectable text inside HavenGolf.
-- Open previews for items beyond the first page of a collection.
+- Close only HavenGolf’s dedicated sign-in tab and wait for the browser to exit normally before a windowless handoff.
+- Stop the windowless connection if Canvas redirects to another verification page.
+- Keep the sign-in tab open when HU needs a visible browser, or pair a signed-in Portflow tab without an automatic reload.
 
-Sign in once after switching to this build. Existing-browser users need the included companion.
+Existing-browser users can load the companion included in this release for the updated pairing flow.

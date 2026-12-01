@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": { "urlFilter": "|http", "resourceTypes": ["main_frame"] }
+  },
+  {
+    "id": 2,
+    "priority": 2,
+    "action": { "type": "allow" },
+    "condition": {
+      "regexFilter": "^https://canvas\\.hu\\.nl/accounts/1/external_tools/1134/?([?#]|$)",
+      "resourceTypes": ["main_frame"]
+    }
+  },
+  {
+    "id": 3,
+    "priority": 2,
+    "action": { "type": "allow" },
+    "condition": {
+      "urlFilter": "|http://127.0.0.1:",
+      "resourceTypes": ["main_frame"]
+    }
+  },
+  {
+    "id": 4,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "requestDomains": ["engine.surfconext.nl", "login.microsoftonline.com", "login.windows.net", "login.microsoft.com", "login.live.com"],
+      "resourceTypes": ["sub_frame"]
+    }
+  }
+]

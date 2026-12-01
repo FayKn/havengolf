@@ -6,7 +6,6 @@ const status = document.querySelector("#status");
 
 async function showPairing() {
   const { pairing } = await chrome.storage.session.get("pairing");
-  form.hidden = Boolean(pairing);
   refresh.hidden = !pairing;
   disconnect.hidden = !pairing;
 }

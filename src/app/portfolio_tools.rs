@@ -233,8 +233,7 @@ impl App {
                 ui.horizontal(|ui| {
                     (
                         ui.button("Close").clicked(),
-                        self.live.connected()
-                            && !self.live.managing_browser()
+                        self.live.can_show_browser()
                             && ui.button("Show Portflow browser  ↗").clicked(),
                     )
                 })

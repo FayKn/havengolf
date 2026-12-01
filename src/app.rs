@@ -90,6 +90,7 @@ enum Action {
     DownloadUpdate,
     RestartForUpdate,
     ManagedSignIn,
+    SignInWithBrowserTab,
     StartPairing,
     CopyPairing,
     SelectCollection(String),
@@ -280,7 +281,7 @@ impl App {
                 );
                 self.updater.restart(ctx)?;
             }
-            Action::ManagedSignIn => {
+            Action::ManagedSignIn | Action::SignInWithBrowserTab => {
                 self.page = Page::Connect;
                 self.search.clear();
                 self.message = None;
@@ -289,7 +290,8 @@ impl App {
                     .as_deref()
                     .and_then(std::path::Path::parent)
                     .context("No application data folder is available")?;
-                if let Err(error) = self.live.start_managed(ctx, directory) {
+                let windowless = matches!(action, Action::ManagedSignIn);
+                if let Err(error) = self.live.start_managed(ctx, directory, windowless) {
                     self.manual_setup = true;
                     return Err(error);
                 }
@@ -305,8 +307,6 @@ impl App {
                 self.page = Page::Connect;
                 self.search.clear();
                 self.copy_pairing(ctx)?;
-                open::that_detached(CANVAS)
-                    .context("Could not open Canvas. Open it in your Chromium browser.")?;
             }
             Action::CopyPairing => self.copy_pairing(ctx)?,
             Action::SelectCollection(id) => {
@@ -421,11 +421,15 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.live.poll();
+        self.live.poll(ctx);
         if let Some(error) = self.live.browser_error.take() {
+            self.page = Page::Connect;
+            self.manual_setup = true;
             self.message = Some((error, true));
         }
-        if self.live.managing_browser() {
+        if self.live.managing_browser()
+            && (self.managed_started.is_some() || !self.live.can_show_browser())
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         self.watch_media(ctx);
@@ -441,13 +445,13 @@ impl eframe::App for App {
                 self.managed_started = None;
             } else if !self.live.paired
                 && !self.live.handoff_in_progress()
-                && started.elapsed() > std::time::Duration::from_secs(14)
+                && started.elapsed() > std::time::Duration::from_secs(45)
             {
                 self.live.stop();
                 self.managed_started = None;
                 self.manual_setup = true;
                 self.message = Some((
-                    "The sign-in window did not finish opening. Retry or use an existing browser."
+                    "The sign-in browser did not pair. You can connect an existing Portflow tab."
                         .into(),
                     true,
                 ));

@@ -14,6 +14,7 @@ pub(super) struct ManagedBrowser {
     executable: PathBuf,
     profile: PathBuf,
     companion: PathBuf,
+    background_companion: PathBuf,
     signing_key: String,
 }
 
@@ -36,8 +37,11 @@ impl ManagedBrowser {
             .context("Could not prepare the sign-in browser profile")?;
         let signing_key = signing_key(&root)?;
         let companion = root.join("companion");
+        let background_companion = root.join("background-companion");
         fs::create_dir_all(&companion)?;
-        super::write_companion(&companion, Some(&signing_key))?;
+        fs::create_dir_all(&background_companion)?;
+        super::write_companion(&companion, Some(&signing_key), false)?;
+        super::write_companion(&background_companion, Some(&signing_key), true)?;
         let profile = root.join("profile");
         let preferences = profile.join("Default").join("Preferences");
         if !preferences.exists() {
@@ -49,6 +53,7 @@ impl ManagedBrowser {
             executable,
             profile,
             companion,
+            background_companion,
             signing_key,
         })
     }
@@ -59,9 +64,14 @@ impl ManagedBrowser {
 
     pub fn open(&self, launch: &str, headless: bool) -> Result<Child> {
         let mut command = Command::new(&self.executable);
+        let companion = if headless {
+            &self.background_companion
+        } else {
+            &self.companion
+        };
         command
             .arg(path_option("--user-data-dir=", &self.profile))
-            .arg(path_option("--load-extension=", &self.companion))
+            .arg(path_option("--load-extension=", companion))
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",

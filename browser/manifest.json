@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HavenGolf for Portflow",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "Connect the HU Portflow portfolio and evidence to HavenGolf.",
   "permissions": [
     "storage"
