@@ -1,0 +1,45 @@
+# Portflow desktop sign-in
+
+## Browser walkthrough
+
+Captured in Brave on 1 December 2026 for Hogeschool Utrecht (HU). The entry URL was supplied by the user. The remaining checkpoints were observed in the same Brave tab.
+
+| Step | What happened |
+| --- | --- |
+| 1. Open Portflow | The user opened `https://canvas.hu.nl/accounts/1/external_tools/1134` directly. Canvas redirected to SURFconext. |
+| 2. Choose the institution | `engine.surfconext.nl` displayed **Select an account to login to Canvas - Hogeschool Utrecht** and offered **Login with University of Applied Sciences Utrecht**. The redirect carried a signed SAML request. |
+| 3. Sign in with the school account | `login.microsoftonline.com` displayed **Pick an account** with a work or school account. Brave then showed a Microsoft sign-in page. The specific credential and MFA steps are unverified. |
+| 4. Land in Portflow | Brave returned to the original Canvas external-tool route. Canvas displayed Portflow as an embedded document from `https://portfolio.drieam.app` under `/portfolio/…`. The Canvas shell showed a **Portfolio** control. |
+
+The Canvas external-tool URL is the entry point to prototype. A successful launch reaches the Portflow content inside Canvas. The behavior of the embedded URL when opened directly is unverified.
+
+## Browser API evidence
+
+With the HU session active, reloading the Canvas launch in Brave produced ten successful same-host fetches under `https://portfolio.drieam.app/api/v1/`. DevTools confirmed that `GET /api/v1/users/current` returned `200 OK` and sent both `Authorization: Bearer …` and `X-CSRF-Token`. It was a same-origin request from the embedded Portflow app.
+
+Other requests that returned `200 OK` included the following paths. Their methods and headers still need individual verification.
+
+| Data | Paths under `/api/v1` |
+| --- | --- |
+| Account and application | `/users/current/preferences`, `/capabilities`, `/status-message`, `/notification/notifications/unread-count` |
+| Portfolio | `/portfolios/{id}/sections`, `/portfolios/{id}/collections`, `/portfolios/{id}/collection-options`, `/portfolios/{id}/backpack`, `/portfolios/{id}/shares` |
+
+The bearer header confirms that the browser app has a credential for the Portflow API. The capture leaves token issuance, lifetime, refresh, and any Canvas launch or CSRF requirements for a desktop client open. Confirm whether Portflow can issue a credential scoped to this client and the signed-in user before building around the observed endpoints.
+
+## Implementation handoff
+
+Build an independent desktop frontend for the signed-in user's Portflow data. Start with read-only profile and portfolio views. Confirm the authentication and session model before choosing the desktop framework.
+
+1. **Verify the launch.** Repeat the configured Canvas entry in a clean browser session and with an existing HU session. Record the method and redacted route for the Canvas-to-Portflow transition. Check whether Portflow requires Canvas framing or state from the active launch. Keep the Canvas entry in HU deployment configuration.
+2. **Verify client authorization.** Check Portflow's documentation for a client registration, delegated user authorization or other supported API credential. Verify permitted endpoints, required scopes, lifetime, refresh, and any session or CSRF requirements. Use a provider-issued credential for the desktop client and check access to the current user and that user's portfolio collections. If desktop API access depends on vendor or institutional support, record what is needed and use synthetic fixtures for the independent UI. The Canvas URL can still provide an **Open Portflow in browser** action.
+3. **Implement sign-in and reconnection.** Where supported, start **Sign in with HU** in the default browser so users can reuse their existing institutional session. Let the providers handle account selection and MFA. Validate the documented return and mark the app connected once the current-user request succeeds. Handle cancellation, expiry, missing permission and retry. Prevent a late result from an earlier attempt from changing the current sign-in state.
+4. **Keep credentials in their intended context.** Leave browser-issued credentials in the browser. Store any provider-issued desktop refresh credential in OS credential storage and follow the provider's refresh and sign-out behavior. Keep the API adapter limited to the authorized Portflow host and sanitize diagnostics.
+
+## Acceptance checks
+
+- With a supported client credential, the desktop UI shows the signed-in user and their portfolio collections using the authorized API.
+- From a signed-out browser, the supported sign-in flow presents HU sign-in. An active institutional session can carry through when the providers allow it.
+- After a cancelled, expired or failed attempt, the user can try again. A successful Portflow current-user response is required for the connected state.
+- The **Open Portflow in browser** action launches the configured Canvas entry. A desktop session depends on confirmation from Portflow's API.
+
+Use the Brave walkthrough as the manual reference. Keep test fixtures and logs free of live account details, URL query strings, and authentication material.
