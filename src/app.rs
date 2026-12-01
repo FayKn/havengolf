@@ -91,8 +91,10 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<PathBuf>) -> Self {
-        let mut style = egui::Style::default();
-        style.visuals = egui::Visuals::light();
+        let mut style = egui::Style {
+            visuals: egui::Visuals::light(),
+            ..Default::default()
+        };
         style.visuals.override_text_color = Some(INK);
         style.visuals.panel_fill = PAPER;
         style.visuals.window_fill = Color32::WHITE;
@@ -247,7 +249,7 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical()
                         .id_salt(("main", self.page_key()))
                         .show(ui, |ui| {
-                            ui.set_max_width(1100.0);
+                            ui.set_max_width(ui.available_width().min(1100.0));
                             if self.search.trim().is_empty() {
                                 self.content(ui, &mut action);
                             } else {
