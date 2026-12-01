@@ -15,7 +15,7 @@ The desktop workspace saves locally. Portflow sign-in, synchronization, feedback
 
 Download the archive for your OS and architecture under GitHub Releases. Extract it first.
 
-- **Linux** · Run the executable named havengolf. The package targets Ubuntu 22.04 or compatible systems, needs a graphical desktop with OpenGL and uses the desktop portal for file dialogs.
+- **Linux** · Run the executable named havengolf. The package targets Ubuntu 22.04 or compatible systems, needs a graphical desktop with OpenGL and uses the desktop portal for file dialogs. Minimal X11 installations also need the libxkbcommon-x11-0 runtime package.
 - **macOS 12 or later** · Open HavenGolf.app. The bundle is ad hoc signed for testing. macOS may require approval in System Settings → Privacy & Security because the app has no developer notarization.
 - **Windows** · Open HavenGolf.exe. This testing executable has no Authenticode signature.
 

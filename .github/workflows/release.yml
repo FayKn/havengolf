@@ -36,7 +36,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libx11-dev libxi-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libgl1-mesa-dri xvfb xauth
+          sudo apt-get install -y --no-install-recommends libx11-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libwayland-dev libgl1-mesa-dri xvfb xauth
       - name: Set up Rust
         run: |
           rustup update stable
@@ -55,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 8s xvfb-run -a ./target/"$TARGET"/release/havengolf
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 8s xvfb-run -a ./target/"$TARGET"/release/havengolf
           status=$?
           set -e
           test "$status" -eq 124
