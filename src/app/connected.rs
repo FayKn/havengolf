@@ -1,4 +1,3 @@
-use chrono::DateTime;
 use eframe::egui::{self, Align, Layout};
 
 use super::*;
@@ -7,7 +6,7 @@ impl Page {
     pub(super) fn is_live(self) -> bool {
         matches!(
             self,
-            Self::Dashboard | Self::CanvasCourses | Self::Portflow | Self::Connect | Self::Updates
+            Self::Dashboard | Self::Portflow | Self::Connect | Self::Updates
         )
     }
 
@@ -25,7 +24,7 @@ impl App {
     }
 
     pub(super) fn dashboard(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        let canvas = self.live.canvas.as_ref();
+        let connected = self.live.connected();
         let visual = |ui: &mut Ui| {
             if let Some(cover) = &self.cover {
                 let width = ui.available_width();
@@ -54,19 +53,16 @@ impl App {
             } else {
                 67.0
             };
-            ui.label(editorial("Your workspace", font_size));
+            ui.label(editorial("Your portfolio", font_size));
             ui.label(
-                RichText::new("Coursework and evidence from your HU Canvas and Portflow accounts.")
+                RichText::new("Your Portflow collections and evidence for Open-ICT.")
                     .size(17.0)
                     .color(MUTED),
             );
             ui.add_space(15.0);
             ui.horizontal_wrapped(|ui| {
-                if canvas.is_some() {
-                    trigger(primary(ui, "Browse courses  →"), action, || {
-                        Action::Page(Page::CanvasCourses)
-                    });
-                    trigger(ui.button("View portfolio"), action, || {
+                if connected {
+                    trigger(primary(ui, "Browse collections  →"), action, || {
                         Action::Page(Page::Portflow)
                     });
                 } else if self.managed_started.is_some() {
@@ -87,130 +83,38 @@ impl App {
         split(ui, 0.52, |ui| introduction(ui, action), visual);
         ui.add_space(29.0);
 
-        let upcoming = |ui: &mut Ui, action: &mut Option<Action>| {
-            card(ui, SOFT, |ui| {
-                panel_head(ui, "Upcoming work", Page::CanvasCourses, action);
-                match canvas {
-                    Some(data) if !data.upcoming.is_empty() => {
-                        for record in data.upcoming.iter().take(4) {
-                            dashboard_row(
-                                ui,
-                                &record.title,
-                                &local_date(&record.detail),
-                                action,
-                                || record.url().map(Action::OpenLink),
-                            );
-                        }
-                    }
-                    Some(_) => panel_empty(ui, "No upcoming assignments or events in Canvas."),
-                    None => panel_empty(ui, "Sign in to see Canvas due dates here."),
-                }
-            });
-        };
-        let collections = |ui: &mut Ui, action: &mut Option<Action>| {
-            card(ui, SURFACE, |ui| {
-                panel_head(ui, "Portfolio", Page::Portflow, action);
-                let portfolio = &self.live.portfolio;
-                if canvas.is_none() {
-                    panel_empty(ui, "Your Portflow collections will appear here.");
-                } else if portfolio.collections.is_empty() {
-                    panel_empty(
-                        ui,
-                        if portfolio.loaded_collections {
-                            "Portflow returned no collections."
-                        } else {
-                            "Open Portfolio in the HU sign-in window to load collections."
-                        },
-                    );
+        let portfolio = &self.live.portfolio;
+        card(ui, SURFACE, |ui| {
+            panel_head(ui, "Collections", Page::Portflow, action);
+            let collections = portfolio.collection_records();
+            if collections.is_empty() {
+                let message = if !connected {
+                    "Sign in to see your Portflow collections."
+                } else if portfolio.loaded_collections {
+                    "Portflow returned no collections."
                 } else {
-                    for collection in portfolio.collections.iter().take(4) {
-                        dashboard_row(ui, &collection.title, "", action, || {
-                            Some(Action::SelectCollection(collection.id.clone()))
-                        });
-                    }
+                    "Waiting for collections. Open Portfolio in the connected browser if they don’t appear."
+                };
+                panel_empty(ui, message);
+            } else {
+                for collection in collections.iter().take(6) {
+                    let detail =
+                        portfolio
+                            .evidence
+                            .get(&collection.id)
+                            .map_or_else(String::new, |list| {
+                                if list.partial {
+                                    format!("{} evidence items loaded", list.entries.len())
+                                } else {
+                                    format!("{} evidence items", list.entries.len())
+                                }
+                            });
+                    dashboard_row(ui, &collection.title, &detail, action, || {
+                        Some(Action::SelectCollection(collection.id.clone()))
+                    });
                 }
-            });
-        };
-
-        // These panels share an action queue, so the two columns are drawn in order.
-        if ui.available_width() >= 680.0 {
-            ui.columns(2, |columns| {
-                upcoming(&mut columns[0], action);
-                collections(&mut columns[1], action);
-            });
-        } else {
-            upcoming(ui, action);
-            collections(ui, action);
-        }
-    }
-
-    pub(super) fn canvas_courses(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        header(
-            ui,
-            "Courses",
-            "Active enrollments from your HU Canvas account.",
-        );
-        let Some(canvas) = &self.live.canvas else {
-            self.connect_prompt(ui, action);
-            return;
-        };
-
-        let list = |ui: &mut Ui, current_action: &mut Option<Action>| {
-            card(ui, SURFACE, |ui| {
-                ui.label(editorial("Active courses", 34.0));
-                if canvas.courses_partial {
-                    muted(
-                        ui,
-                        "Canvas returned a partial course list. Reload the connected tab to try again.",
-                    );
-                }
-                let mut found = false;
-                for course in &canvas.courses {
-                    if self.matches(&[&course.title, &course.detail]) {
-                        dashboard_row(ui, &course.title, &course.detail, current_action, || {
-                            course.url().map(Action::OpenLink)
-                        });
-                        found = true;
-                    }
-                }
-                if !found {
-                    panel_empty(ui, self.empty_result("No active courses were loaded."));
-                }
-            });
-        };
-        let upcoming = |ui: &mut Ui, current_action: &mut Option<Action>| {
-            card(ui, SOFT, |ui| {
-                ui.label(editorial("Upcoming work", 34.0));
-                if canvas.upcoming_partial {
-                    muted(ui, "Showing up to 25 upcoming items.");
-                }
-                let mut found = false;
-                for item in &canvas.upcoming {
-                    if self.matches(&[&item.title, &item.detail]) {
-                        dashboard_row(
-                            ui,
-                            &item.title,
-                            &local_date(&item.detail),
-                            current_action,
-                            || item.url().map(Action::OpenLink),
-                        );
-                        found = true;
-                    }
-                }
-                if !found {
-                    panel_empty(ui, self.empty_result("No upcoming items were loaded."));
-                }
-            });
-        };
-        if ui.available_width() >= 680.0 {
-            ui.columns(2, |columns| {
-                list(&mut columns[0], action);
-                upcoming(&mut columns[1], action);
-            });
-        } else {
-            list(ui, action);
-            upcoming(ui, action);
-        }
+            }
+        });
     }
 
     pub(super) fn portflow(&self, ui: &mut Ui, action: &mut Option<Action>) {
@@ -219,31 +123,17 @@ impl App {
             "Portfolio",
             "Collections and evidence loaded from your paired Portflow tab.",
         );
-        if self.live.canvas.is_none() {
+        if !self.live.connected() {
             self.connect_prompt(ui, action);
             return;
         }
         let portfolio = &self.live.portfolio;
-        if portfolio.profile.is_none() {
-            card(ui, SURFACE, |ui| {
-                ui.label(display("Waiting for Portflow", 22.0));
-                muted(
-                    ui,
-                    "In the paired browser tab, open Portflow from Canvas. If it’s already open, use Refresh paired tab in the browser companion.",
-                );
-            });
-            return;
-        }
         if let Some(name) = &portfolio.profile
             && !name.is_empty()
         {
             muted(ui, format!("Signed in as {name}"));
         }
-        let entries = if portfolio.loaded_collections {
-            portfolio.collections.iter().collect::<Vec<_>>()
-        } else {
-            portfolio.details.values().collect::<Vec<_>>()
-        };
+        let entries = portfolio.collection_records();
         let entries = entries
             .into_iter()
             .filter(|collection| {
@@ -252,7 +142,10 @@ impl App {
                         .evidence
                         .get(&collection.id)
                         .is_some_and(|entries| {
-                            entries.iter().any(|entry| self.matches(&[&entry.title]))
+                            entries
+                                .entries
+                                .iter()
+                                .any(|entry| self.matches(&[&entry.title, &entry.format]))
                         })
             })
             .collect::<Vec<_>>();
@@ -303,45 +196,46 @@ impl App {
                         ui.spinner();
                         muted(ui, "Loading evidence from Portflow…");
                     });
-                } else if portfolio.loaded_collections {
+                } else {
                     let label = if evidence.is_some() {
                         "Refresh evidence"
+                    } else if self
+                        .live
+                        .failed_evidence
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &selected.id)
+                    {
+                        "Retry evidence"
                     } else {
                         "Load evidence"
                     };
-                    trigger(
-                        ui.add_enabled(!self.live.has_pending_read(), egui::Button::new(label)),
-                        current_action,
-                        || Action::LoadEvidence(selected.id.clone()),
-                    );
+                    trigger(ui.button(label), current_action, || {
+                        Action::LoadEvidence(selected.id.clone())
+                    });
                 }
-                if self.live.failed_evidence.as_ref() == Some(&selected.id) {
-                    ui.label(
-                        RichText::new(
-                            "Evidence could not be loaded. Refresh the paired tab and retry.",
-                        )
-                        .color(ERROR),
-                    );
+                if let Some((id, reason)) = &self.live.failed_evidence
+                    && id == &selected.id
+                {
+                    ui.label(RichText::new(reason.message()).color(ERROR));
                 }
-                match evidence {
-                    Some(entries) if entries.is_empty() => {
-                        muted(ui, "No evidence in this collection.")
+                if let Some(list) = evidence {
+                    if list.partial {
+                        muted(ui, "Showing a partial list from Portflow.");
+                    } else if list.entries.is_empty() {
+                        muted(ui, "This collection has no evidence.");
+                    } else {
+                        muted(ui, format!("{} evidence items", list.entries.len()));
                     }
-                    Some(entries) => {
-                        let collection_matches = self.matches(&[&selected.title]);
-                        for item in entries
-                            .iter()
-                            .filter(|item| collection_matches || self.matches(&[&item.title]))
-                        {
-                            ui.separator();
-                            ui.label(&item.title);
+                    let collection_matches = self.matches(&[&selected.title]);
+                    for item in list.entries.iter().filter(|item| {
+                        collection_matches || self.matches(&[&item.title, &item.format])
+                    }) {
+                        ui.separator();
+                        ui.label(display(&item.title, 16.0));
+                        if !item.format.is_empty() {
+                            muted(ui, &item.format);
                         }
                     }
-                    None if !portfolio.loaded_collections => muted(
-                        ui,
-                        "Open Portfolio in the paired tab to make collection reads available.",
-                    ),
-                    None => {}
                 }
             });
         };
@@ -368,25 +262,19 @@ impl App {
 
     pub(super) fn connection(&self, ui: &mut Ui, action: &mut Option<Action>) {
         title(ui, "HU connection");
-        muted(
-            ui,
-            "Sign in to load Canvas and Portflow into your workspace.",
-        );
+        muted(ui, "Sign in to open your HU Portflow workspace.");
         ui.add_space(14.0);
         card(ui, SOFT, |ui| {
-            if let Some(canvas) = &self.live.canvas {
-                ui.label(editorial(format!("Connected as {}", canvas.name), 34.0));
-                muted(
-                    ui,
-                    if self.live.portfolio.profile.is_some() {
-                        "Canvas and Portflow are available."
-                    } else {
-                        "Canvas is ready. Open Portflow in the connected browser window."
-                    },
-                );
+            if let Some(name) = &self.live.portfolio.profile {
+                let heading = if name.is_empty() {
+                    "Portflow connected".to_owned()
+                } else {
+                    format!("Connected as {name}")
+                };
+                ui.label(editorial(heading, 34.0));
                 ui.horizontal_wrapped(|ui| {
-                    trigger(primary(ui, "Back to Today"), action, || {
-                        Action::Page(Page::Dashboard)
+                    trigger(primary(ui, "Open portfolio"), action, || {
+                        Action::Page(Page::Portflow)
                     });
                     trigger(ui.button("Disconnect"), action, || Action::Disconnect);
                 });
@@ -397,7 +285,7 @@ impl App {
                 });
                 muted(
                     ui,
-                    "Complete your HU sign-in in the browser window. HavenGolf will open your workspace when Canvas is ready.",
+                    "Complete HU sign-in in the browser window. HavenGolf opens your portfolio when Portflow is ready.",
                 );
                 trigger(ui.button("Cancel sign-in"), action, || Action::Disconnect);
             } else {
@@ -411,8 +299,11 @@ impl App {
                 });
             }
         });
-        if self.live.canvas.is_some() {
+        if self.live.connected() {
             return;
+        }
+        if self.live.needs_companion_update {
+            ui.label(RichText::new("Load the companion included with this HavenGolf version in your browser, then pair again.").color(ERROR));
         }
 
         ui.add_space(16.0);
@@ -441,7 +332,10 @@ impl App {
     fn connect_prompt(&self, ui: &mut Ui, action: &mut Option<Action>) {
         card(ui, SOFT, |ui| {
             ui.label(editorial("Sign in with HU", 34.0));
-            muted(ui, "Connect to load your courses and collections.");
+            muted(
+                ui,
+                "Connect to load your Portflow collections and evidence.",
+            );
             trigger(primary(ui, "Open sign-in window  ↗"), action, || {
                 Action::ManagedSignIn
             });
@@ -485,16 +379,6 @@ fn split(ui: &mut Ui, left_fraction: f32, left: impl FnOnce(&mut Ui), right: imp
         ui.add_space(14.0);
         right(ui);
     }
-}
-
-fn local_date(value: &str) -> String {
-    DateTime::parse_from_rfc3339(value)
-        .map(|date| {
-            date.with_timezone(&Local)
-                .format("%a %d %b · %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|_| value.to_owned())
 }
 
 fn panel_head(ui: &mut Ui, text: &str, page: Page, action: &mut Option<Action>) {

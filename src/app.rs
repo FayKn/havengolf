@@ -26,7 +26,6 @@ const CANVAS: &str = live::HU_LAUNCH;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Dashboard,
-    CanvasCourses,
     Portflow,
     Connect,
     Updates,
@@ -261,6 +260,7 @@ impl App {
                     self.manual_setup = true;
                     return Err(error);
                 }
+                self.selected_collection = None;
                 self.manual_setup = false;
                 self.managed_started = Some(std::time::Instant::now());
             }
@@ -268,6 +268,7 @@ impl App {
                 self.managed_started = None;
                 self.manual_setup = true;
                 self.live.start(ctx)?;
+                self.selected_collection = None;
                 self.page = Page::Connect;
                 self.search.clear();
                 self.copy_pairing(ctx)?;
@@ -281,9 +282,13 @@ impl App {
                     self.page = Page::Portflow;
                 }
                 self.selected_collection = Some(id.clone());
-                if !self.live.portfolio.evidence.contains_key(&id)
-                    && self.live.portfolio.loaded_collections
-                    && !self.live.has_pending_read()
+                if self
+                    .live
+                    .portfolio
+                    .evidence
+                    .get(&id)
+                    .is_none_or(|list| list.partial)
+                    && !self.live.loading_evidence(&id)
                 {
                     self.live.load_evidence(id)?;
                 }
@@ -292,6 +297,7 @@ impl App {
             Action::Disconnect => {
                 self.live.stop();
                 self.managed_started = None;
+                self.selected_collection = None;
                 self.message = None;
             }
             Action::ExportCompanion => {
@@ -380,10 +386,10 @@ impl eframe::App for App {
         self.live.poll();
         self.updater.poll();
         if let Some(started) = self.managed_started {
-            if self.live.canvas.is_some() {
+            if self.live.connected() {
                 self.managed_started = None;
                 if self.page == Page::Connect {
-                    self.page = Page::Dashboard;
+                    self.page = Page::Portflow;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
             } else if self.live.address().is_none() {
@@ -399,6 +405,28 @@ impl eframe::App for App {
                 ));
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        if self.page == Page::Portflow
+            && self.live.connected()
+            && self.selected_collection.as_ref().is_none_or(|id| {
+                !self
+                    .live
+                    .portfolio
+                    .collection_records()
+                    .iter()
+                    .any(|entry| &entry.id == id)
+            })
+            && let Some(id) = self
+                .live
+                .portfolio
+                .collection_records()
+                .first()
+                .map(|entry| entry.id.clone())
+        {
+            self.selected_collection = Some(id.clone());
+            if !self.live.portfolio.evidence.contains_key(&id) {
+                let _ = self.live.load_evidence(id);
             }
         }
         if self.live.has_pending_read() {
@@ -458,7 +486,6 @@ impl App {
     fn page_key(&self) -> String {
         match self.page {
             Page::Dashboard => "dashboard".into(),
-            Page::CanvasCourses => "canvas courses".into(),
             Page::Portflow => "portflow".into(),
             Page::Connect => "connection".into(),
             Page::Updates => "updates".into(),
@@ -490,8 +517,7 @@ impl App {
         });
         ui.add_space(36.0);
         for (page, label) in [
-            (Page::Dashboard, "Today"),
-            (Page::CanvasCourses, "Courses"),
+            (Page::Dashboard, "Overview"),
             (Page::Portflow, "Portfolio"),
             (
                 Page::Updates,
@@ -517,10 +543,10 @@ impl App {
                 if nav_button(ui, "HU connection", self.page == Page::Connect) {
                     *action = Some(Action::Page(Page::Connect));
                 }
-                let (label, color) = if self.live.canvas.is_some() {
-                    ("Canvas connected", LIME)
+                let (label, color) = if self.live.connected() {
+                    ("Portflow connected", LIME)
                 } else {
-                    ("Canvas disconnected", Color32::from_rgb(218, 196, 218))
+                    ("Portflow disconnected", Color32::from_rgb(218, 196, 218))
                 };
                 ui.horizontal(|ui| {
                     let (dot, _) =
@@ -588,9 +614,11 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = self
                     .live
-                    .canvas
-                    .as_ref()
-                    .map_or("HU sign-in", |canvas| canvas.name.as_str());
+                    .portfolio
+                    .profile
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("HU sign-in");
                 trigger(
                     ui.add(egui::Button::new(label).truncate())
                         .on_hover_text("HU connection"),
@@ -607,7 +635,6 @@ impl App {
         let portfolio = &self.workspace.portfolio;
         match self.page {
             Page::Dashboard => self.dashboard(ui, action),
-            Page::CanvasCourses => self.canvas_courses(ui, action),
             Page::Portflow => self.portflow(ui, action),
             Page::Connect => self.connection(ui, action),
             Page::Updates => self.updates(ui, action),

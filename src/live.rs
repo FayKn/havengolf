@@ -13,13 +13,16 @@ use std::{
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path as RoutePath, State},
+    extract::{
+        DefaultBodyLimit, Path as RoutePath, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 mod browser;
@@ -27,59 +30,31 @@ mod browser;
 use browser::ManagedBrowser;
 
 pub const HU_LAUNCH: &str = "https://canvas.hu.nl/accounts/1/external_tools/1134";
-pub const HU_CANVAS: &str = "https://canvas.hu.nl";
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CanvasRecord {
-    pub title: String,
-    pub detail: String,
-    pub path: String,
-}
-
-impl CanvasRecord {
-    pub fn url(&self) -> Option<String> {
-        if self.path.starts_with('/') && !self.path.starts_with("//") {
-            let url = url::Url::parse(&format!("{HU_CANVAS}{}", self.path)).ok()?;
-            if url.host_str() == Some("canvas.hu.nl") {
-                return Some(url.into());
-            }
-        }
-        None
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Canvas {
-    account: String,
-    pub name: String,
-    pub courses: Vec<CanvasRecord>,
-    pub upcoming: Vec<CanvasRecord>,
-    pub courses_partial: bool,
-    pub upcoming_partial: bool,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortflowRecord {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub format: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
-    Hello,
+    Hello {
+        #[serde(default)]
+        protocol: u32,
+    },
     Disconnect,
-    Canvas(Canvas),
-    CanvasUnavailable,
     PortflowProfile {
         name: String,
     },
     PortflowCollections {
         portfolio_id: String,
         entries: Vec<PortflowRecord>,
+        #[serde(default)]
+        partial: bool,
     },
     PortflowCollection {
         portfolio_id: String,
@@ -89,19 +64,59 @@ enum Event {
     PortflowEvidence {
         portfolio_id: String,
         collection_id: String,
+        request_id: String,
         entries: Vec<PortflowRecord>,
+        partial: bool,
     },
     PortflowEvidenceError {
         portfolio_id: String,
         collection_id: String,
+        request_id: String,
+        reason: EvidenceError,
     },
     PortflowUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceError {
+    Session,
+    Format,
+    Request,
+    Timeout,
+}
+
+impl EvidenceError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Session => {
+                "The Portflow session changed. Reload the connected tab or sign in again."
+            }
+            Self::Format => "Portflow returned evidence in a format HavenGolf couldn’t read.",
+            Self::Request => "Portflow couldn’t return this collection’s evidence. Try again.",
+            Self::Timeout => {
+                "The connected browser did not respond. Keep its Portflow tab open and retry."
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
 struct EvidenceRequest {
     portfolio_id: String,
     collection_id: String,
+    request_id: String,
+}
+
+pub struct EvidenceList {
+    pub entries: Vec<PortflowRecord>,
+    pub partial: bool,
+}
+
+struct Pending {
+    id: String,
+    request: String,
+    since: Instant,
 }
 
 #[derive(Default)]
@@ -110,11 +125,21 @@ pub struct Portfolio {
     pub collections: Vec<PortflowRecord>,
     pub loaded_collections: bool,
     pub details: BTreeMap<String, PortflowRecord>,
-    pub evidence: BTreeMap<String, Vec<PortflowRecord>>,
+    pub evidence: BTreeMap<String, EvidenceList>,
     id: Option<String>,
 }
 
 impl Portfolio {
+    pub fn collection_records(&self) -> Vec<&PortflowRecord> {
+        let mut entries = self.collections.iter().collect::<Vec<_>>();
+        entries.extend(
+            self.details
+                .values()
+                .filter(|detail| !self.collections.iter().any(|entry| entry.id == detail.id)),
+        );
+        entries
+    }
+
     fn set_portfolio(&mut self, id: String) {
         if self.id.as_ref() != Some(&id) {
             let profile = self.profile.take();
@@ -131,11 +156,10 @@ impl Portfolio {
 pub struct Connection {
     bridge: Option<Bridge>,
     pub paired: bool,
-    pub canvas_unavailable: bool,
-    pub canvas: Option<Canvas>,
+    pub needs_companion_update: bool,
     pub portfolio: Portfolio,
-    pending_evidence: Option<(String, Instant)>,
-    pub failed_evidence: Option<String>,
+    pending_evidence: Option<Pending>,
+    pub failed_evidence: Option<(String, EvidenceError)>,
 }
 
 impl Connection {
@@ -163,48 +187,63 @@ impl Connection {
         self.bridge.as_ref().map(|bridge| bridge.address.as_str())
     }
 
+    pub fn connected(&self) -> bool {
+        self.portfolio.profile.is_some()
+    }
+
     pub fn load_evidence(&mut self, id: String) -> Result<()> {
-        let bridge = self.bridge.as_ref().context("Connect HU Canvas first")?;
+        let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let portfolio_id = self
             .portfolio
             .id
             .clone()
-            .context("Open Portfolio in the paired browser tab")?;
+            .context("Open your Portflow portfolio first")?;
         anyhow::ensure!(
-            self.canvas.is_some()
-                && self.portfolio.profile.is_some()
-                && self
+            self.connected()
+                && (self
                     .portfolio
                     .collections
                     .iter()
-                    .any(|entry| entry.id == id),
-            "Load your Portflow collections before requesting evidence"
-        );
-        anyhow::ensure!(
-            self.pending_evidence.is_none(),
-            "Wait for the current collection to finish loading"
+                    .any(|entry| entry.id == id)
+                    || self.portfolio.details.contains_key(&id)),
+            "Select a collection from the connected Portflow portfolio"
         );
         let mut queued = bridge
             .commands
             .lock()
             .map_err(|_| anyhow::anyhow!("Could not queue evidence read"))?;
+        let request_id = Uuid::new_v4().simple().to_string();
         *queued = Some(EvidenceRequest {
             portfolio_id,
             collection_id: id.clone(),
+            request_id: request_id.clone(),
         });
+        bridge.notify.notify_one();
         self.failed_evidence = None;
-        self.pending_evidence = Some((id, Instant::now()));
+        self.pending_evidence = Some(Pending {
+            id,
+            request: request_id,
+            since: Instant::now(),
+        });
         Ok(())
     }
 
     pub fn loading_evidence(&self, id: &str) -> bool {
         self.pending_evidence
             .as_ref()
-            .is_some_and(|(loading, _)| loading == id)
+            .is_some_and(|loading| loading.id == id)
     }
 
     pub fn has_pending_read(&self) -> bool {
         self.pending_evidence.is_some()
+    }
+
+    fn accepts_evidence(&self, portfolio: &str, collection: &str, request: &str) -> bool {
+        self.portfolio.id.as_deref() == Some(portfolio)
+            && self
+                .pending_evidence
+                .as_ref()
+                .is_some_and(|loading| loading.id == collection && loading.request == request)
     }
 
     fn clear_requests(&mut self) {
@@ -221,11 +260,11 @@ impl Connection {
         if self
             .pending_evidence
             .as_ref()
-            .is_some_and(|(_, since)| since.elapsed() >= Duration::from_secs(18))
+            .is_some_and(|loading| loading.since.elapsed() >= Duration::from_secs(30))
         {
-            let failed = self.pending_evidence.take().map(|(id, _)| id);
+            let failed = self.pending_evidence.take().map(|loading| loading.id);
             self.clear_requests();
-            self.failed_evidence = failed;
+            self.failed_evidence = failed.map(|id| (id, EvidenceError::Timeout));
         }
         while let Some(event) = self
             .bridge
@@ -233,72 +272,77 @@ impl Connection {
             .and_then(|bridge| bridge.incoming.try_recv().ok())
         {
             match event {
-                Event::Hello => self.paired = true,
+                Event::Hello { protocol } => {
+                    self.paired = protocol == 2;
+                    self.needs_companion_update = protocol != 2;
+                }
                 Event::Disconnect => self.stop(),
-                Event::Canvas(canvas) => {
-                    if self
-                        .canvas
-                        .as_ref()
-                        .is_some_and(|previous| previous.account != canvas.account)
-                    {
-                        self.portfolio = Portfolio::default();
-                        self.clear_requests();
-                    }
-                    self.canvas_unavailable = false;
-                    self.canvas = Some(canvas);
+                Event::PortflowProfile { name } if self.paired => {
+                    self.portfolio.profile = Some(name)
                 }
-                Event::CanvasUnavailable => {
-                    self.canvas_unavailable = true;
-                    self.canvas = None;
-                    self.portfolio = Portfolio::default();
-                    self.clear_requests();
-                }
-                Event::PortflowProfile { name } => self.portfolio.profile = Some(name),
                 Event::PortflowCollections {
                     portfolio_id,
                     entries,
-                } => {
+                    partial,
+                } if self.paired => {
                     if self.portfolio.id.as_ref() != Some(&portfolio_id) {
                         self.clear_requests();
                     }
                     self.portfolio.set_portfolio(portfolio_id);
-                    self.portfolio.collections = entries;
-                    self.portfolio.loaded_collections = true;
+                    if partial {
+                        for entry in entries {
+                            if !self
+                                .portfolio
+                                .collections
+                                .iter()
+                                .any(|prior| prior.id == entry.id)
+                            {
+                                self.portfolio.collections.push(entry);
+                            }
+                        }
+                    } else {
+                        self.portfolio.collections = entries;
+                        self.portfolio.loaded_collections = true;
+                    }
                 }
                 Event::PortflowCollection {
                     portfolio_id,
                     collection_id,
                     collection,
-                } => {
+                } if self.paired => {
                     self.portfolio.set_portfolio(portfolio_id);
                     self.portfolio.details.insert(collection_id, collection);
                 }
                 Event::PortflowEvidence {
                     portfolio_id,
                     collection_id,
+                    request_id,
                     entries,
+                    partial,
                 } => {
-                    self.portfolio.set_portfolio(portfolio_id);
-                    if self.loading_evidence(&collection_id) {
+                    if self.accepts_evidence(&portfolio_id, &collection_id, &request_id) {
                         self.clear_requests();
+                        self.portfolio
+                            .evidence
+                            .insert(collection_id, EvidenceList { entries, partial });
                     }
-                    self.portfolio.evidence.insert(collection_id, entries);
                 }
                 Event::PortflowEvidenceError {
                     portfolio_id,
                     collection_id,
+                    request_id,
+                    reason,
                 } => {
-                    if self.portfolio.id.as_ref() == Some(&portfolio_id)
-                        && self.loading_evidence(&collection_id)
-                    {
+                    if self.accepts_evidence(&portfolio_id, &collection_id, &request_id) {
                         self.clear_requests();
-                        self.failed_evidence = Some(collection_id);
+                        self.failed_evidence = Some((collection_id, reason));
                     }
                 }
                 Event::PortflowUnavailable => {
                     self.portfolio = Portfolio::default();
                     self.clear_requests();
                 }
+                _ => {}
             }
         }
     }
@@ -309,6 +353,7 @@ struct Bridge {
     launch: Option<String>,
     incoming: Receiver<Event>,
     commands: Arc<Mutex<Option<EvidenceRequest>>>,
+    notify: Arc<Notify>,
     _shutdown: oneshot::Sender<()>,
 }
 
@@ -318,6 +363,7 @@ struct BridgeState {
     proof: Option<String>,
     sender: SyncSender<Event>,
     commands: Arc<Mutex<Option<EvidenceRequest>>>,
+    notify: Arc<Notify>,
     repaint: eframe::egui::Context,
 }
 
@@ -339,11 +385,13 @@ impl Bridge {
             .enable_all()
             .build()?;
         let commands = Arc::new(Mutex::new(None));
+        let notify = Arc::new(Notify::new());
         let state = BridgeState {
             key,
             proof,
             sender,
             commands: commands.clone(),
+            notify: notify.clone(),
             repaint,
         };
         thread::Builder::new()
@@ -356,7 +404,7 @@ impl Bridge {
                     let service = Router::new()
                         .route("/launch/{key}/{proof}", get(launch_page))
                         .route("/sync/{key}", post(receive))
-                        .route("/sync/{key}/command", post(command))
+                        .route("/sync/{key}/events", get(events))
                         .layer(DefaultBodyLimit::max(1024 * 1024))
                         .with_state(state);
                     // Dropping the server immediately invalidates the pairing and closes its socket.
@@ -372,6 +420,7 @@ impl Bridge {
             launch,
             incoming,
             commands,
+            notify,
             _shutdown: shutdown,
         })
     }
@@ -411,23 +460,50 @@ async fn receive(
     if key != state.key {
         return StatusCode::UNAUTHORIZED;
     }
+    let unsupported = matches!(&event, Event::Hello { protocol } if *protocol != 2);
     if state.sender.try_send(event).is_err() {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
     state.repaint.request_repaint();
-    StatusCode::NO_CONTENT
+    if unsupported {
+        StatusCode::UPGRADE_REQUIRED
+    } else {
+        StatusCode::NO_CONTENT
+    }
 }
 
-async fn command(State(state): State<BridgeState>, RoutePath(key): RoutePath<String>) -> Response {
+async fn events(
+    State(state): State<BridgeState>,
+    RoutePath(key): RoutePath<String>,
+    socket: WebSocketUpgrade,
+) -> Response {
     if key != state.key {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(mut commands) = state.commands.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    match commands.take() {
-        Some(command) => Json(command).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
+    socket
+        .max_message_size(1024)
+        .on_upgrade(move |mut socket| async move {
+            loop {
+                let command = state.commands.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(command) = command {
+                    let Ok(payload) = serde_json::to_string(&command) else {
+                        break;
+                    };
+                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                        break;
+                    }
+                }
+                if !wait_for_command(&mut socket, &state.notify).await {
+                    break;
+                }
+            }
+        })
+}
+
+async fn wait_for_command(socket: &mut WebSocket, notify: &Notify) -> bool {
+    tokio::select! {
+        _ = notify.notified() => true,
+        message = socket.recv() => !matches!(message, None | Some(Err(_)) | Some(Ok(Message::Close(_)))),
     }
 }
 
@@ -445,7 +521,6 @@ fn write_companion(directory: &Path, managed_key: Option<&str>) -> Result<()> {
         ("bootstrap.js", include_str!("../browser/bootstrap.js")),
         ("popup.html", include_str!("../browser/popup.html")),
         ("popup.js", include_str!("../browser/popup.js")),
-        ("canvas.js", include_str!("../browser/canvas.js")),
         ("worker.js", include_str!("../browser/worker.js")),
         ("observer.js", include_str!("../browser/observer.js")),
         ("relay.js", include_str!("../browser/relay.js")),
@@ -526,18 +601,20 @@ mod tests {
     }
 
     #[test]
-    fn loopback_connections_require_the_current_address_and_clear_account_data() -> Result<()> {
+    fn portflow_can_connect_without_canvas_data_and_rejects_stale_evidence() -> Result<()> {
         let mut connection = Connection::default();
         connection.start(&eframe::egui::Context::default())?;
         let address = connection.address().unwrap().to_owned();
         let wrong = format!("{}/wrong", address.rsplit_once('/').unwrap().0);
 
-        assert!(send(&wrong, r#"{"kind":"hello"}"#)?.starts_with("HTTP/1.1 401"));
-        connection.poll();
-        assert!(!connection.paired);
-        assert!(send(&address, r#"{"kind":"hello"}"#)?.starts_with("HTTP/1.1 204"));
+        assert!(send(&wrong, r#"{"kind":"hello","protocol":2}"#)?.starts_with("HTTP/1.1 401"));
+        assert!(send(&address, r#"{"kind":"hello"}"#)?.starts_with("HTTP/1.1 426"));
+        poll_until(&mut connection, |connection| {
+            connection.needs_companion_update
+        });
+        assert!(send(&address, r#"{"kind":"hello","protocol":2}"#)?.starts_with("HTTP/1.1 204"));
         poll_until(&mut connection, |connection| connection.paired);
-        assert!(connection.canvas.is_none());
+        assert!(!connection.connected());
 
         assert!(
             send(
@@ -546,46 +623,45 @@ mod tests {
             )?
             .starts_with("HTTP/1.1 204")
         );
-        assert!(send(&address, r#"{"kind":"canvas","account":"7","name":"Fixture Student","courses":[{"title":"Open-ICT","detail":"TEST-1","path":"/courses/1"}],"upcoming":[],"courses_partial":false,"upcoming_partial":false}"#)?.starts_with("HTTP/1.1 204"));
-        poll_until(&mut connection, |connection| connection.canvas.is_some());
-        assert_eq!(
-            connection.canvas.as_ref().unwrap().courses[0]
-                .url()
-                .as_deref(),
-            Some("https://canvas.hu.nl/courses/1")
-        );
-        assert_eq!(
-            connection.portfolio.profile.as_deref(),
-            Some("Fixture Student")
-        );
-
+        assert!(send(&address, r#"{"kind":"portflow_collections","portfolio_id":"p1","entries":[{"id":"c1","title":"Test collectie"},{"id":"c2","title":"Open-ICT"}]}"#)?.starts_with("HTTP/1.1 204"));
+        poll_until(&mut connection, |connection| {
+            connection.connected() && connection.portfolio.loaded_collections
+        });
         assert!(connection.load_evidence("unlisted".into()).is_err());
-        assert!(send(&address, r#"{"kind":"portflow_collections","portfolio_id":"p1","entries":[{"id":"c1","title":"Test collectie"}]}"#)?.starts_with("HTTP/1.1 204"));
-        poll_until(&mut connection, |connection| {
-            connection.portfolio.loaded_collections
-        });
         connection.load_evidence("c1".into())?;
-        let command = format!("{address}/command");
-        assert!(send(&format!("{wrong}/command"), "")?.starts_with("HTTP/1.1 401"));
-        let response = send(&command, "")?;
-        assert!(response.starts_with("HTTP/1.1 200"));
-        assert!(response.contains(r#"{"portfolio_id":"p1","collection_id":"c1"}"#));
-        assert!(send(&command, "")?.starts_with("HTTP/1.1 204"));
-        assert!(connection.loading_evidence("c1"));
-
-        assert!(send(&address, r#"{"kind":"portflow_evidence","portfolio_id":"p1","collection_id":"c1","entries":[{"id":"e1","title":"Fixture"}]}"#)?.starts_with("HTTP/1.1 204"));
+        let first = connection
+            .pending_evidence
+            .as_ref()
+            .unwrap()
+            .request
+            .clone();
+        connection.load_evidence("c2".into())?;
+        let second = connection
+            .pending_evidence
+            .as_ref()
+            .unwrap()
+            .request
+            .clone();
+        assert_ne!(first, second);
+        let receipt = |id: &str, ticket: &str| {
+            serde_json::json!({
+            "kind": "portflow_evidence", "portfolio_id": "p1", "collection_id": id, "request_id": ticket,
+            "entries": [{"id":"e1","title":"Evidence","format":"file"}], "partial": false,
+        }).to_string()
+        };
+        assert!(send(&address, &receipt("c1", &first))?.starts_with("HTTP/1.1 204"));
+        assert!(send(&address, &receipt("c2", &second))?.starts_with("HTTP/1.1 204"));
         poll_until(&mut connection, |connection| {
-            connection.portfolio.evidence.contains_key("c1")
+            connection.portfolio.evidence.contains_key("c2")
         });
+        assert!(!connection.portfolio.evidence.contains_key("c1"));
         assert!(!connection.has_pending_read());
-        assert!(send(&address, r#"{"kind":"canvas_unavailable"}"#)?.starts_with("HTTP/1.1 204"));
-        poll_until(&mut connection, |connection| connection.canvas_unavailable);
-        assert!(connection.canvas.is_none());
-        assert!(connection.portfolio.evidence.is_empty());
 
+        assert!(send(&address, r#"{"kind":"portflow_unavailable"}"#)?.starts_with("HTTP/1.1 204"));
+        poll_until(&mut connection, |connection| !connection.connected());
+        assert!(connection.portfolio.evidence.is_empty());
         connection.start(&eframe::egui::Context::default())?;
         assert_ne!(connection.address(), Some(address.as_str()));
-        assert!(!connection.paired);
         Ok(())
     }
 }

@@ -1,7 +1,7 @@
-HavenGolf can now update in place.
+A Portflow-focused HavenGolf build for Open-ICT.
 
-- Open Updates to switch between Nightly and Stable, see release notes, and download a build.
-- Nightly follows the newest published build. Stable follows builds marked as full releases on GitHub.
-- Restart from the app to install. HavenGolf verifies the archive before replacing the current installation.
+- Sign-in opens Portfolio when Portflow verifies your account. Canvas handles the HU launch.
+- Evidence loads as soon as you select a collection. The reader follows pages, accepts nested records and reports incomplete results clearly.
+- Nightly and Stable switching, archive verification and restart-to-install are available under Updates.
 
-The updater uses GitHub CLI authentication for this private repository. Download this release once to get the updater.
+One-click sign-in uses a new dedicated Portflow profile. Sign in again once after upgrading. Existing-browser users need the included companion.

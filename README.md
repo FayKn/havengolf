@@ -1,14 +1,14 @@
 # HavenGolf
 
-A Rust desktop workspace for Hogeschool Utrecht Open-ICT. See your Canvas courses and upcoming assignments alongside Portflow collections and evidence.
+A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow collections and evidence in HavenGolf.
 
 ## Sign in with HU
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. HavenGolf opens **Today** when Canvas has verified your profile. Keep the dedicated browser tab open while using the live workspace.
+3. Complete the institution’s normal sign-in. HavenGolf opens **Portfolio** when Portflow has verified your profile. Keep the dedicated browser tab open while using the live workspace.
 
-The dedicated profile can reuse your HU session next time. Use Canvas or HU sign-out in that window to end the browser session. **Disconnect** in HavenGolf clears the desktop connection and its data.
+The Portflow-focused build uses a new dedicated profile. Sign in once after switching to this build, and the profile can reuse your HU session on subsequent launches. Use Canvas or HU sign-out in that window to end the browser session. **Disconnect** in HavenGolf clears the desktop connection and its data.
 
 ### Connect through an existing browser
 
@@ -20,7 +20,9 @@ Use this option if Brave or Chromium is unavailable or you prefer to reuse your 
 
 ### Live access
 
-The live connection reads Canvas and Portflow. School credentials and request headers stay in the browser, and live results are kept in desktop memory for the session. If the collections list is empty, open Portfolio in the connected browser window. Reload that tab to refresh Canvas or Portflow. Uploads and portfolio edits still happen in Portflow.
+Canvas launches the HU Portflow session. HavenGolf loads collections and evidence from Portflow, including multiple evidence pages. Selecting a collection loads its evidence. If Portflow’s API response can’t be read, HavenGolf can show the evidence visible in the connected browser and labels that list partial. School credentials and request headers stay in the browser. If collections don’t appear, open Portfolio in the connected window or reload its tab. Uploads and portfolio edits still happen in Portflow.
+
+If you use an existing browser, replace the previous companion with the one included with this build before pairing.
 
 **Local drafts** preserves your drafts, attachments, HTML snapshots, and JSON backups from earlier releases.
 
