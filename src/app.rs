@@ -5,9 +5,10 @@ use chrono::Local;
 use eframe::egui::{self, Color32, Frame, Margin, RichText, Stroke, Ui};
 use uuid::Uuid;
 
-use crate::{export, live, model::*};
+use crate::{export, live, model::*, update};
 
 mod connected;
+mod updates;
 
 const INK: Color32 = Color32::from_rgb(39, 23, 42);
 const MUTED: Color32 = Color32::from_rgb(101, 82, 103);
@@ -28,6 +29,7 @@ enum Page {
     CanvasCourses,
     Portflow,
     Connect,
+    Updates,
     Overview,
     Collection(Uuid),
     Evidence,
@@ -77,6 +79,10 @@ impl Remove {
 }
 
 enum Action {
+    UpdateChannel(update::Channel),
+    CheckUpdates,
+    DownloadUpdate,
+    RestartForUpdate,
     ManagedSignIn,
     StartPairing,
     CopyPairing,
@@ -96,6 +102,7 @@ enum Action {
 
 pub struct App {
     live: live::Connection,
+    updater: update::Updater,
     manual_setup: bool,
     managed_started: Option<std::time::Instant>,
     cover: Option<egui::TextureHandle>,
@@ -178,6 +185,7 @@ impl App {
 
         let mut app = Self {
             live: live::Connection::default(),
+            updater: update::Updater::new(ctx),
             manual_setup: false,
             managed_started: None,
             cover: load_cover(ctx),
@@ -230,6 +238,16 @@ impl App {
 
     fn apply(&mut self, action: Action, ctx: &egui::Context) -> Result<()> {
         match action {
+            Action::UpdateChannel(channel) => {
+                self.updater.set_channel(channel, ctx)?;
+                self.message = None;
+            }
+            Action::CheckUpdates => {
+                self.updater.check(ctx);
+                self.message = None;
+            }
+            Action::DownloadUpdate => self.updater.download(ctx)?,
+            Action::RestartForUpdate => self.updater.restart(ctx)?,
             Action::ManagedSignIn => {
                 self.page = Page::Connect;
                 self.search.clear();
@@ -360,6 +378,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.live.poll();
+        self.updater.poll();
         if let Some(started) = self.managed_started {
             if self.live.canvas.is_some() {
                 self.managed_started = None;
@@ -442,6 +461,7 @@ impl App {
             Page::CanvasCourses => "canvas courses".into(),
             Page::Portflow => "portflow".into(),
             Page::Connect => "connection".into(),
+            Page::Updates => "updates".into(),
             Page::Collection(id) => id.to_string(),
             Page::Overview => "overview".into(),
             Page::Evidence => "evidence".into(),
@@ -473,6 +493,14 @@ impl App {
             (Page::Dashboard, "Today"),
             (Page::CanvasCourses, "Courses"),
             (Page::Portflow, "Portfolio"),
+            (
+                Page::Updates,
+                if self.updater.available() {
+                    "Updates  •"
+                } else {
+                    "Updates"
+                },
+            ),
         ] {
             if nav_button(ui, label, page == self.page) {
                 *action = Some(Action::Page(page));
@@ -582,6 +610,7 @@ impl App {
             Page::CanvasCourses => self.canvas_courses(ui, action),
             Page::Portflow => self.portflow(ui, action),
             Page::Connect => self.connection(ui, action),
+            Page::Updates => self.updates(ui, action),
             Page::Overview => {
                 card(ui, SOFT, |ui| {
                     title(ui, "Draft workspace");

@@ -1,7 +1,7 @@
-A redesigned desktop workspace and one-click HU sign-in.
+HavenGolf can now update in place.
 
-- **Sign in with HU** opens a dedicated Brave or Chromium window and connects automatically after school sign-in. The existing-browser option is available in HU connection.
-- **Today** brings upcoming Canvas work and Portflow collections into one view. Courses and Portfolio have new layouts.
-- Local drafts, attachments, snapshots and backups remain available.
+- Open Updates to switch between Nightly and Stable, see release notes, and download a build.
+- Nightly follows the newest published build. Stable follows builds marked as full releases on GitHub.
+- Restart from the app to install. HavenGolf verifies the archive before replacing the current installation.
 
-The live connection is read-only. Complete authentication in the browser. The release includes the companion for existing-browser pairing.
+The updater uses GitHub CLI authentication for this private repository. Download this release once to get the updater.

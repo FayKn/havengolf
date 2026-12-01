@@ -7,12 +7,12 @@ impl Page {
     pub(super) fn is_live(self) -> bool {
         matches!(
             self,
-            Self::Dashboard | Self::CanvasCourses | Self::Portflow | Self::Connect
+            Self::Dashboard | Self::CanvasCourses | Self::Portflow | Self::Connect | Self::Updates
         )
     }
 
     pub(super) fn searchable(self) -> bool {
-        !matches!(self, Self::Connect | Self::Dashboard)
+        !matches!(self, Self::Connect | Self::Dashboard | Self::Updates)
     }
 }
 

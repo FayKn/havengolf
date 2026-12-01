@@ -49,6 +49,8 @@ jobs:
       - name: Test
         run: cargo test --release --locked --target ${{ matrix.target }}
       - name: Build
+        env:
+          HAVENGOLF_RELEASE_BUILD: '1'
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package Linux
         if: runner.os == 'Linux'
@@ -72,12 +74,13 @@ jobs:
           mkdir -p "$app/Contents/MacOS" dist
           install -m 755 target/"$TARGET"/release/havengolf "$app/Contents/MacOS/havengolf"
           version="$(awk -F '"' '/^version =/ { print $2; exit }' Cargo.toml)"
+          bundle_version="${version%%-*}"
           /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string havengolf' \
             -c 'Add :CFBundleIdentifier string io.havengolf.desktop' \
             -c 'Add :CFBundleName string HavenGolf' \
             -c 'Add :CFBundlePackageType string APPL' \
-            -c "Add :CFBundleVersion string $version" \
-            -c "Add :CFBundleShortVersionString string $version" \
+            -c "Add :CFBundleVersion string $bundle_version" \
+            -c "Add :CFBundleShortVersionString string $bundle_version" \
             -c 'Add :LSMinimumSystemVersion string 12.0' \
             -c 'Add :NSHighResolutionCapable bool true' "$app/Contents/Info.plist"
           codesign --force --sign - "$app"
@@ -128,4 +131,8 @@ jobs:
           test -s havengolf-windows-x86_64.zip
           test -s havengolf-windows-arm64.zip
           sha256sum havengolf-* > SHA256SUMS.txt
-          gh release create "$TAG" --verify-tag --title "HavenGolf $version" --notes-file ../RELEASE.md havengolf-* SHA256SUMS.txt
+          release_flags=()
+          if [[ "$version" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
+          gh release create "$TAG" --verify-tag --title "HavenGolf $version" --notes-file ../RELEASE.md "${release_flags[@]}" havengolf-* SHA256SUMS.txt

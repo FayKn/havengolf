@@ -24,6 +24,14 @@ The live connection reads Canvas and Portflow. School credentials and request he
 
 **Local drafts** preserves your drafts, attachments, HTML snapshots, and JSON backups from earlier releases.
 
+## In-app updates
+
+Open **Updates** in the sidebar. **Nightly** follows the latest publication, including GitHub prereleases. **Stable** follows published full releases. Channel changes take effect immediately and persist across restarts. If the selected channel is older than the installed build, the app offers an explicit downgrade.
+
+HavenGolf’s GitHub repository is private. Install [GitHub CLI](https://cli.github.com/) and run `gh auth login --hostname github.com` once with an account that can access the repository. The app uses that existing login to check and download. Choose **Download**, then **Restart to install**. Use an extracted GitHub build in a writable folder for in-place installation.
+
+To publish a nightly build, use matching Cargo version and Git tag with a SemVer prerelease suffix such as `0.0.5-nightly.1` and `v0.0.5-nightly.1`. GitHub Actions marks these prereleases. A plain version such as `0.0.5` publishes as a full release. To promote a published prerelease, edit the GitHub release and clear its prerelease flag.
+
 ## Desktop packages
 
 - **Linux** · Run the executable named havengolf. The package targets Ubuntu 22.04 or compatible systems, needs a graphical desktop with OpenGL and uses the desktop portal for file dialogs. Minimal X11 installations also need the libxkbcommon-x11-0 runtime package.

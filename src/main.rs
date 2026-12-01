@@ -4,11 +4,25 @@ mod app;
 mod export;
 mod live;
 mod model;
+mod update;
 
 use directories::ProjectDirs;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--havengolf-apply-update") => {
+            update::install::run_helper();
+            return Ok(());
+        }
+        Some("--havengolf-update-cleanup") => {
+            if let Some(path) = args.next() {
+                update::install::cleanup(path.into());
+            }
+        }
+        _ => {}
+    }
     let path = ProjectDirs::from("io", "HavenGolf", "HavenGolf")
         .map(|dirs| dirs.data_local_dir().join("workspace.json"));
     let mut viewport = egui::ViewportBuilder::default()
