@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Connection, EvidenceRequest};
 
-pub(super) const PROTOCOL: u32 = 3;
+pub(super) const PROTOCOL: u32 = 4;
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -26,6 +26,7 @@ pub(super) enum Command {
         title: String,
     },
     ShowBrowser,
+    CloseBrowser,
 }
 
 impl Command {
@@ -95,9 +96,7 @@ impl MediaError {
             Self::Unconfirmed => {
                 "Portflow hasn’t confirmed the upload. Check the collection before retrying."
             }
-            Self::Preview => {
-                "An inline preview is unavailable. Use the connected Portflow window for the full viewer."
-            }
+            Self::Preview => "Portflow couldn’t render a preview for this evidence.",
             Self::Session => {
                 "The connected tab couldn’t complete the request. Reconnect Portflow and try again."
             }
@@ -108,7 +107,7 @@ impl MediaError {
 #[derive(Debug, Deserialize)]
 pub struct Capture {
     pub text: String,
-    pub png: Option<String>,
+    pub image: Option<String>,
 }
 
 pub enum MediaResult {
@@ -184,6 +183,10 @@ impl Connection {
     }
 
     pub fn show_browser(&self) -> Result<()> {
+        ensure!(
+            !self.managing_browser(),
+            "The managed session is windowless"
+        );
         self.bridge
             .as_ref()
             .context("Connect to Portflow first")?

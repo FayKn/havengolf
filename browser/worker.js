@@ -3,8 +3,57 @@ importScripts("managed.js");
 const launch = "https://canvas.hu.nl/accounts/1/external_tools/1134";
 const portflowOrigins = new Set(["https://portfolio.drieam.app", "https://app.portflow.app"]);
 const launchPath = url => typeof url === "string" && url.split(/[?#]/)[0] === launch;
+const previewLimit = 700000;
 let previous = Promise.resolve();
 let channel;
+
+async function browserCommand(tabId, callback) {
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    return await callback((method, params) => chrome.debugger.sendCommand(target, method, params));
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
+async function renderPreview(pairing, frameId, clip) {
+  if (!clip || ![clip.x, clip.y, clip.width, clip.height].every(Number.isFinite) ||
+      clip.x < 0 || clip.y < 0 || clip.width < 1 || clip.height < 1) return null;
+  return browserCommand(pairing.tabId, async send => {
+    const { result } = await send("Runtime.evaluate", {
+      expression: `(() => {
+        const frames = [...document.querySelectorAll("iframe")].filter(frame =>
+          /portflow/i.test(frame.title + " " + frame.src) ||
+          frame.name === document.querySelector("form[target][action*='drieam.app']")?.target);
+        const frame = frames.length === 1 ? frames[0] :
+          document.querySelectorAll("iframe").length === 1 ? document.querySelector("iframe") : null;
+        const rect = frame?.getBoundingClientRect();
+        return {
+          viewportWidth: innerWidth, viewportHeight: innerHeight, scrollX, scrollY,
+          frame: rect && { x: rect.x + frame.clientLeft, y: rect.y + frame.clientTop,
+            width: frame.clientWidth, height: frame.clientHeight }
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const view = result.value;
+    const frame = frameId === 0
+      ? { x: 0, y: 0, width: view.viewportWidth, height: view.viewportHeight }
+      : view.frame;
+    if (!frame) return null;
+    const left = Math.max(0, frame.x + clip.x);
+    const top = Math.max(0, frame.y + clip.y);
+    const width = Math.floor(Math.min(clip.width, frame.width - clip.x, view.viewportWidth - left, 1200));
+    const height = Math.floor(Math.min(clip.height, frame.height - clip.y, view.viewportHeight - top, 960));
+    if (width < 2 || height < 2) return null;
+    const { data } = await send("Page.captureScreenshot", {
+      format: "jpeg", quality: 85, fromSurface: true, captureBeyondViewport: false,
+      clip: { x: left + view.scrollX, y: top + view.scrollY, width, height, scale: 1 },
+    });
+    return data?.length <= previewLimit ? data : null;
+  });
+}
 
 function closeChannel() {
   const prior = channel;
@@ -32,7 +81,15 @@ function openChannel(pairing, frame, attempt = 0) {
     let command;
     try { command = JSON.parse(event.data); } catch { return; }
     try {
+      if (command.kind === "close_browser") {
+        if (pairing.managed && !pairing.background) {
+          const windows = await chrome.windows.getAll();
+          await Promise.all(windows.map(window => chrome.windows.remove(window.id)));
+        }
+        return;
+      }
       if (command.kind === "show_browser") {
+        if (pairing.managed) return;
         const tab = await chrome.tabs.get(pairing.tabId);
         await chrome.windows.update(tab.windowId, { state: "normal", focused: true });
         await chrome.tabs.update(tab.id, { active: true });
@@ -99,26 +156,13 @@ async function managedPair(sender) {
   const key = await crypto.subtle.importKey("raw", text.encode(localKey), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const signature = Uint8Array.from(proof.match(/../g), byte => parseInt(byte, 16));
   if (!await crypto.subtle.verify("HMAC", key, signature, text.encode(address))) return {};
-  const pairing = { address, tabId: sender.tab.id, managed: true };
-  const response = await post(pairing, { kind: "hello", protocol: 3 });
+  const pairing = { address, tabId: sender.tab.id, managed: true,
+    background: page.searchParams.get("background") === "1" };
+  const response = await post(pairing, { kind: "hello", protocol: 4 });
   if (response.status !== 204) return { message: "This sign-in attempt expired. Start a new one in HavenGolf." };
   closeChannel();
   await chrome.storage.session.set({ pairing });
   return { proceed: true };
-}
-
-async function putBrowserInBackground(pairing) {
-  if (!pairing.managed || pairing.backgrounded) return;
-  pairing.backgrounded = true;
-  await chrome.storage.session.set({ pairing });
-  try {
-    // Moving the live tab out closes the original sign-in window when it was
-    // its only tab. The authenticated Portflow document keeps running.
-    await chrome.windows.create({ tabId: pairing.tabId, state: "minimized" });
-  } catch {
-    const tab = await chrome.tabs.get(pairing.tabId).catch(() => null);
-    if (tab) await chrome.windows.update(tab.windowId, { state: "minimized" }).catch(() => {});
-  }
 }
 
 async function handle(message, sender) {
@@ -141,7 +185,7 @@ async function handle(message, sender) {
         return { message: "Enter the pairing address from HavenGolf." };
       }
       const next = { address, tabId: tab.id };
-      const response = await post(next, { kind: "hello", protocol: 3 });
+      const response = await post(next, { kind: "hello", protocol: 4 });
       if (!response.ok) return { message: "Pairing expired. Start a new connection in HavenGolf." };
       closeChannel();
       await chrome.storage.session.set({ pairing: next });
@@ -150,7 +194,7 @@ async function handle(message, sender) {
     }
     if (message.type === "refresh" && pairing?.tabId === tab.id) {
       try {
-        const response = await post(pairing, { kind: "hello", protocol: 3 });
+        const response = await post(pairing, { kind: "hello", protocol: 4 });
         if (!response.ok) throw new Error("Pairing expired");
       } catch {
         await chrome.storage.session.remove("pairing");
@@ -173,6 +217,17 @@ async function handle(message, sender) {
   const isResult = ["portflow_evidence", "portflow_evidence_error", "portflow_uploaded",
     "portflow_preview", "portflow_media_error"].includes(data.kind);
   if (isResult && (pairing.frameId !== sender.frameId || pairing.documentId !== sender.documentId)) return {};
+  if (data.kind === "portflow_preview") {
+    const { text, image, clip } = data.capture;
+    const rendered = !image && pairing.background &&
+      await renderPreview(pairing, sender.frameId, clip).catch(() => null);
+    if (image || rendered || text) {
+      data.capture = { text, image: image || rendered || null };
+    } else {
+      await post(pairing, { kind: "portflow_media_error", request_id: data.request_id, reason: "preview" });
+      return {};
+    }
+  }
   if (!isResult && data.kind !== "portflow_unavailable") {
     if (pairing.frameId !== sender.frameId || pairing.documentId !== sender.documentId) {
       pairing.frameId = sender.frameId;
@@ -186,7 +241,6 @@ async function handle(message, sender) {
     closeChannel();
     await chrome.storage.session.remove("pairing");
   }
-  if (response.ok && data.kind === "portflow_profile") await putBrowserInBackground(pairing);
   return { ok: response.ok };
 }
 

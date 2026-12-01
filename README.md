@@ -6,9 +6,9 @@ A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow c
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. HavenGolf opens **Portfolio** and moves the managed sign-in tab into a minimized browser window. Use **Settings → Portflow connection → Show Portflow browser** to reopen it. The background tab maintains your HU session, so closing it ends the live connection.
+3. Complete the institution’s normal sign-in. HavenGolf closes the dedicated sign-in window, reconnects in a windowless browser, and opens **Portfolio**.
 
-The Portflow-focused build uses a new dedicated profile. Sign in once after switching to this build, and the profile can reuse your HU session on subsequent launches. Use Canvas or HU sign-out in that window to end the browser session. **Disconnect** in HavenGolf clears the desktop connection and its data.
+This build uses a new dedicated browser profile. Sign in once after switching to it. The profile can reuse your HU session on subsequent launches. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio from memory.
 
 ### Connect through an existing browser
 
@@ -20,7 +20,9 @@ Use this option if Brave or Chromium is unavailable or you prefer to reuse your 
 
 ### Live access
 
-Canvas launches the HU Portflow session. HavenGolf loads collections and evidence from Portflow, including multiple evidence pages. Selecting a collection loads its evidence. If Portflow’s API response can’t be read, HavenGolf can show the evidence visible in the connected browser and labels that list partial. School credentials and request headers stay in the browser. If collections don’t appear, open Portfolio in the connected window or reload its tab. To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title and destination. HavenGolf uses the selected collection’s file form in Portflow. Choose **Preview** on an item to see rendered text or an image of the available page. For the full document or unsupported formats, use **Show Portflow browser** in the preview.
+Canvas launches the HU Portflow session. HavenGolf loads collections and evidence from Portflow, including multiple evidence pages. Selecting a collection loads its evidence. If Portflow’s API response can’t be read, HavenGolf can show the evidence visible in the connected browser and labels that list partial. School credentials and request headers stay in the browser.
+
+To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title and destination. HavenGolf uses the selected collection’s file form in Portflow. Choose **Preview** to see an image or the first rendered view of a document, or read selectable text for text evidence. Use the Portflow site to browse an entire multi-page document.
 
 Choose your preferred landing collection in **Settings → General → Primary collection**.
 

@@ -153,8 +153,12 @@ impl App {
                 }
                 live::MediaResult::Preview(capture) => {
                     if let Some(preview) = &mut self.preview {
-                        let texture = capture.png.and_then(|png| preview_image(ctx, &png));
-                        preview.content = Some(Ok((capture.text, texture)));
+                        let texture = capture.image.and_then(|data| preview_image(ctx, &data));
+                        preview.content = Some(if texture.is_some() || !capture.text.is_empty() {
+                            Ok((capture.text, texture))
+                        } else {
+                            Err(live::MediaError::Preview.message().into())
+                        });
                     }
                 }
                 live::MediaResult::Failed(reason) => {
@@ -219,11 +223,8 @@ impl App {
                             if let Some(texture) = texture {
                                 let width = ui.available_width().min(texture.size_vec2().x);
                                 ui.add(egui::Image::from_texture(texture).max_width(width));
-                            }
-                            if !text.is_empty() {
+                            } else {
                                 ui.add(egui::Label::new(text).wrap().selectable(true));
-                            } else if texture.is_none() {
-                                muted(ui, "An inline preview is unavailable for this evidence.");
                             }
                         }
                         Some(Err(error)) => muted(ui, error),
@@ -232,11 +233,9 @@ impl App {
                 ui.horizontal(|ui| {
                     (
                         ui.button("Close").clicked(),
-                        ui.add_enabled(
-                            self.live.connected(),
-                            egui::Button::new("Show Portflow browser  ↗"),
-                        )
-                        .clicked(),
+                        self.live.connected()
+                            && !self.live.managing_browser()
+                            && ui.button("Show Portflow browser  ↗").clicked(),
                     )
                 })
                 .inner
@@ -258,10 +257,17 @@ fn preview_image(ctx: &egui::Context, input: &str) -> Option<egui::TextureHandle
         return None;
     }
     let bytes = STANDARD.decode(input).ok()?;
-    let mut image =
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut image = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(
+        image.format(),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ) {
+        return None;
+    }
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(960);
+    limits.max_image_width = Some(1200);
     limits.max_image_height = Some(960);
     limits.max_alloc = Some(8 * 1024 * 1024);
     image.limits(limits);

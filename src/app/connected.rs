@@ -259,7 +259,13 @@ impl App {
         muted(ui, "Sign in to open your HU Portflow workspace.");
         ui.add_space(14.0);
         card(ui, SOFT, |ui| {
-            if let Some(name) = &self.live.portfolio.profile {
+            if let Some(name) = self
+                .live
+                .portfolio
+                .profile
+                .as_ref()
+                .filter(|_| self.live.connected())
+            {
                 let heading = if name.is_empty() {
                     "Portflow connected".to_owned()
                 } else {
@@ -270,26 +276,40 @@ impl App {
                     trigger(primary(ui, "Open portfolio"), action, || {
                         Action::Page(Page::Portflow)
                     });
-                    trigger(ui.button("Show Portflow browser  ↗"), action, || {
-                        Action::ShowBrowser
-                    });
+                    if !self.live.managing_browser() {
+                        trigger(ui.button("Show Portflow browser  ↗"), action, || {
+                            Action::ShowBrowser
+                        });
+                    }
                     trigger(ui.button("Disconnect"), action, || Action::Disconnect);
                 });
             } else if self.managed_started.is_some() {
+                let handoff = self.live.handoff_in_progress();
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(editorial("Finish signing in", 34.0));
+                    ui.label(editorial(
+                        if handoff {
+                            "Opening Portflow"
+                        } else {
+                            "Finish signing in"
+                        },
+                        34.0,
+                    ));
                 });
                 muted(
                     ui,
-                    "Complete HU sign-in in the browser window. HavenGolf opens your portfolio when Portflow is ready.",
+                    if handoff {
+                        "Moving your Portflow session into HavenGolf."
+                    } else {
+                        "Complete HU sign-in in the browser window. It closes when Portflow is ready."
+                    },
                 );
                 trigger(ui.button("Cancel sign-in"), action, || Action::Disconnect);
             } else {
                 ui.label(editorial("Sign in with HU", 34.0));
                 muted(
                     ui,
-                    "Opens a dedicated Brave or Chromium window. Return here after signing in.",
+                    "Opens a dedicated Brave or Chromium window that closes after sign-in.",
                 );
                 trigger(primary(ui, "Open sign-in window  ↗"), action, || {
                     Action::ManagedSignIn

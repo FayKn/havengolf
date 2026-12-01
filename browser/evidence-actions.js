@@ -121,17 +121,27 @@
     const heading = one(document, "main h2, main [role=heading]", element =>
       ["Bewijs", "Evidence"].includes(label(element)));
     if (!heading) return null;
-    // Keep extraction inside the evidence viewer, excluding comments and feedback.
-    const scope = heading.closest("section") ?? heading.parentElement?.parentElement;
-    if (!scope) return null;
-    const viewer = scope.querySelector(".textLayer, [role=region], [role=document], pre");
-    const text = (viewer?.innerText || viewer?.textContent || "").trim().slice(0, 20000);
-    const visual = scope.querySelector("canvas, img");
-    let png = null;
+    const follows = (first, second) =>
+      (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const main = heading.closest("main");
+    const boundary = [...main.querySelectorAll('h2, [role="heading"]')].find(element =>
+      follows(heading, element) && Number(element.getAttribute("aria-level") ?? 2) <= 2);
+    const candidates = selector => [...main.querySelectorAll(selector)].filter(element =>
+      follows(heading, element) && (!boundary || follows(element, boundary)) && visible(element));
+    const viewer = candidates('[role="region"], [role="document"]')[0];
+    const textLayer = candidates(".textLayer, pre")[0];
+    const visual = candidates('canvas, img, iframe, embed, object, video').find(element => {
+      const { width, height } = element.getBoundingClientRect();
+      return width >= 40 && height >= 40;
+    });
+    if (visual instanceof HTMLImageElement && !visual.complete) return null;
+    const textSource = textLayer ?? viewer;
+    const text = (textSource?.innerText || textSource?.textContent || "").trim().slice(0, 20000);
+    let image = null;
     if (visual) {
       try {
-        const width = visual.naturalWidth || visual.width;
-        const height = visual.naturalHeight || visual.height;
+        const width = visual.naturalWidth || visual.videoWidth || visual.width;
+        const height = visual.naturalHeight || visual.videoHeight || visual.height;
         if (width > 0 && height > 0) {
           const scale = Math.min(1, 960 / Math.max(width, height));
           const out = document.createElement("canvas");
@@ -139,11 +149,22 @@
           out.height = Math.max(1, Math.round(height * scale));
           out.getContext("2d").drawImage(visual, 0, 0, out.width, out.height);
           const data = out.toDataURL("image/png").split(",")[1];
-          if (data?.length <= 700000) png = data;
+          if (data?.length <= 700000) image = data;
         }
       } catch { /* Browser-restricted image content remains in Portflow's viewer. */ }
     }
-    return png || text ? { text, png } : null;
+    const surface = visual ?? (textLayer || !text ? viewer : null);
+    let clip = null;
+    if (!image && surface) {
+      surface.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+      const rect = surface.getBoundingClientRect();
+      const x = Math.max(0, Math.ceil(rect.left));
+      const y = Math.max(0, Math.ceil(rect.top));
+      const width = Math.floor(Math.min(innerWidth, rect.right) - x);
+      const height = Math.floor(Math.min(innerHeight, rect.bottom) - y);
+      if (width >= 40 && height >= 40) clip = { x, y, width, height };
+    }
+    return image || text || clip ? { text, image, clip } : null;
   }
 
   async function preview(command) {
@@ -153,8 +174,15 @@
       const link = await waitFor(() => one(document, "main a[href]", element => {
         const url = new URL(element.href);
         return url.origin === location.origin && url.pathname.startsWith(prefix);
-      }), "preview");
-      link.click();
+      }), "preview", 2000).catch(() => null);
+      if (link) {
+        link.click();
+      } else {
+        // The native list includes evidence from every page of the collection.
+        // Ask the SPA to open the authenticated evidence route by ID.
+        history.pushState(history.state, "", prefix + "versions/latest");
+        dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+      }
     }
     await waitFor(() => pathname().startsWith(prefix) &&
       one(document, "main h1", element => label(element) === command.title), "preview");

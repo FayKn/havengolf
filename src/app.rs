@@ -422,6 +422,12 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.live.poll();
+        if let Some(error) = self.live.browser_error.take() {
+            self.message = Some((error, true));
+        }
+        if self.live.managing_browser() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         self.watch_media(ctx);
         self.updater.poll();
         if let Some(started) = self.managed_started {
@@ -433,7 +439,10 @@ impl eframe::App for App {
                 }
             } else if self.live.address().is_none() {
                 self.managed_started = None;
-            } else if !self.live.paired && started.elapsed() > std::time::Duration::from_secs(14) {
+            } else if !self.live.paired
+                && !self.live.handoff_in_progress()
+                && started.elapsed() > std::time::Duration::from_secs(14)
+            {
                 self.live.stop();
                 self.managed_started = None;
                 self.manual_setup = true;

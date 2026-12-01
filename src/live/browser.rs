@@ -2,7 +2,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -23,7 +23,7 @@ impl ManagedBrowser {
             .context("Brave or Chromium was not found. Use an existing browser to connect.")?;
         // The Portflow bridge changed protocol. A separate profile prevents a running
         // pre-upgrade browser from silently reusing the old extension.
-        let root = data_dir.join("Portflow workspace");
+        let root = data_dir.join("Portflow desktop browser");
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -38,9 +38,16 @@ impl ManagedBrowser {
         let companion = root.join("companion");
         fs::create_dir_all(&companion)?;
         super::write_companion(&companion, Some(&signing_key))?;
+        let profile = root.join("profile");
+        let preferences = profile.join("Default").join("Preferences");
+        if !preferences.exists() {
+            fs::create_dir_all(profile.join("Default"))?;
+            // Chromium owns the session cookies and restores them on a browser restart.
+            crate::model::write_atomic(&preferences, br#"{"session":{"restore_on_startup":1}}"#)?;
+        }
         Ok(Self {
             executable,
-            profile: root.join("profile"),
+            profile,
             companion,
             signing_key,
         })
@@ -50,25 +57,31 @@ impl ManagedBrowser {
         proof(&self.signing_key, address)
     }
 
-    pub fn open(&self, launch: &str) -> Result<()> {
-        let mut child = Command::new(&self.executable)
+    pub fn open(&self, launch: &str, headless: bool) -> Result<Child> {
+        let mut command = Command::new(&self.executable);
+        command
             .arg(path_option("--user-data-dir=", &self.profile))
             .arg(path_option("--load-extension=", &self.companion))
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-background-mode",
                 "--new-window",
-                launch,
-            ])
+            ]);
+        if headless {
+            command.args([
+                "--headless=new",
+                "--window-size=1280,900",
+                "--restore-last-session",
+            ]);
+        }
+        command
+            .arg(launch)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("Could not open the HU sign-in window")?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
+            .context("Could not start the Portflow browser")
     }
 }
 
