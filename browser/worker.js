@@ -32,10 +32,33 @@ function openChannel(pairing, frame, attempt = 0) {
     let command;
     try { command = JSON.parse(event.data); } catch { return; }
     try {
+      if (command.kind === "show_browser") {
+        const tab = await chrome.tabs.get(pairing.tabId);
+        await chrome.windows.update(tab.windowId, { state: "normal", focused: true });
+        await chrome.tabs.update(tab.id, { active: true });
+        return;
+      }
+      if (command.kind === "upload") {
+        const response = await fetch(pairing.address + "/upload/" + command.request_id, {
+          credentials: "omit", redirect: "error", signal: AbortSignal.timeout(6000),
+        });
+        if (!response.ok) throw new Error("Missing file");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length > 10 * 1024 * 1024) throw new Error("File too large");
+        const chunks = [];
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+        }
+        command.file = btoa(chunks.join(""));
+      }
       await chrome.tabs.sendMessage(pairing.tabId, { type: "portflow_command", command },
         frame.documentId ? { documentId: frame.documentId } : { frameId: frame.frameId });
     } catch {
-      await post(pairing, { kind: "portflow_evidence_error", ...command, reason: "session" }).catch(() => {});
+      const kind = command.kind === "read" ? "portflow_evidence_error" : "portflow_media_error";
+      const { request_id, portfolio_id, collection_id } = command;
+      if (request_id) {
+        await post(pairing, { kind, request_id, portfolio_id, collection_id, reason: "session" }).catch(() => {});
+      }
     }
   };
   socket.onclose = () => {
@@ -76,12 +99,26 @@ async function managedPair(sender) {
   const key = await crypto.subtle.importKey("raw", text.encode(localKey), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const signature = Uint8Array.from(proof.match(/../g), byte => parseInt(byte, 16));
   if (!await crypto.subtle.verify("HMAC", key, signature, text.encode(address))) return {};
-  const pairing = { address, tabId: sender.tab.id };
-  const response = await post(pairing, { kind: "hello", protocol: 2 });
+  const pairing = { address, tabId: sender.tab.id, managed: true };
+  const response = await post(pairing, { kind: "hello", protocol: 3 });
   if (response.status !== 204) return { message: "This sign-in attempt expired. Start a new one in HavenGolf." };
   closeChannel();
   await chrome.storage.session.set({ pairing });
   return { proceed: true };
+}
+
+async function putBrowserInBackground(pairing) {
+  if (!pairing.managed || pairing.backgrounded) return;
+  pairing.backgrounded = true;
+  await chrome.storage.session.set({ pairing });
+  try {
+    // Moving the live tab out closes the original sign-in window when it was
+    // its only tab. The authenticated Portflow document keeps running.
+    await chrome.windows.create({ tabId: pairing.tabId, state: "minimized" });
+  } catch {
+    const tab = await chrome.tabs.get(pairing.tabId).catch(() => null);
+    if (tab) await chrome.windows.update(tab.windowId, { state: "minimized" }).catch(() => {});
+  }
 }
 
 async function handle(message, sender) {
@@ -104,7 +141,7 @@ async function handle(message, sender) {
         return { message: "Enter the pairing address from HavenGolf." };
       }
       const next = { address, tabId: tab.id };
-      const response = await post(next, { kind: "hello", protocol: 2 });
+      const response = await post(next, { kind: "hello", protocol: 3 });
       if (!response.ok) return { message: "Pairing expired. Start a new connection in HavenGolf." };
       closeChannel();
       await chrome.storage.session.set({ pairing: next });
@@ -113,7 +150,7 @@ async function handle(message, sender) {
     }
     if (message.type === "refresh" && pairing?.tabId === tab.id) {
       try {
-        const response = await post(pairing, { kind: "hello", protocol: 2 });
+        const response = await post(pairing, { kind: "hello", protocol: 3 });
         if (!response.ok) throw new Error("Pairing expired");
       } catch {
         await chrome.storage.session.remove("pairing");
@@ -130,9 +167,11 @@ async function handle(message, sender) {
   if (message.type !== "sync" || !portflowOrigins.has(frameOrigin)) return {};
   const data = message.payload;
   const allowed = ["portflow_profile", "portflow_collections", "portflow_collection",
-    "portflow_evidence", "portflow_evidence_error", "portflow_unavailable"];
+    "portflow_evidence", "portflow_evidence_error", "portflow_unavailable",
+    "portflow_uploaded", "portflow_preview", "portflow_media_error"];
   if (!allowed.includes(data?.kind)) return {};
-  const isResult = data.kind === "portflow_evidence" || data.kind === "portflow_evidence_error";
+  const isResult = ["portflow_evidence", "portflow_evidence_error", "portflow_uploaded",
+    "portflow_preview", "portflow_media_error"].includes(data.kind);
   if (isResult && (pairing.frameId !== sender.frameId || pairing.documentId !== sender.documentId)) return {};
   if (!isResult && data.kind !== "portflow_unavailable") {
     if (pairing.frameId !== sender.frameId || pairing.documentId !== sender.documentId) {
@@ -147,6 +186,7 @@ async function handle(message, sender) {
     closeChannel();
     await chrome.storage.session.remove("pairing");
   }
+  if (response.ok && data.kind === "portflow_profile") await putBrowserInBackground(pairing);
   return { ok: response.ok };
 }
 

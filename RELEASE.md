@@ -1,7 +1,8 @@
-A Portflow-focused HavenGolf build for Open-ICT.
+File evidence, previews, and a quieter Portflow connection.
 
-- Sign-in opens Portfolio when Portflow verifies your account. Canvas handles the HU launch.
-- Evidence loads as soon as you select a collection. The reader follows pages, accepts nested records and reports incomplete results clearly.
-- Nightly and Stable switching, archive verification and restart-to-install are available under Updates.
+- Upload a file from a collection and confirm the destination before sending it to Portflow.
+- Open an evidence preview in HavenGolf. The connected Portflow browser remains available for full documents and unsupported formats.
+- Portfolio is the landing page. Choose your primary collection in Settings → General. Updates and Portflow connection are also in Settings.
+- The managed sign-in window moves into the background once connected.
 
-One-click sign-in uses a new dedicated Portflow profile. Sign in again once after upgrading. Existing-browser users need the included companion.
+Sign in once after switching to this build. Existing-browser users need the included companion.

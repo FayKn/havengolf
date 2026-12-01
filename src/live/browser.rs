@@ -23,7 +23,7 @@ impl ManagedBrowser {
             .context("Brave or Chromium was not found. Use an existing browser to connect.")?;
         // The Portflow bridge changed protocol. A separate profile prevents a running
         // pre-upgrade browser from silently reusing the old extension.
-        let root = data_dir.join("Portflow connection");
+        let root = data_dir.join("Portflow workspace");
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]

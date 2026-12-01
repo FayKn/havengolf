@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HavenGolf for Portflow",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Connect the HU Portflow portfolio and evidence to HavenGolf.",
   "permissions": [
     "storage"
@@ -39,7 +39,8 @@
         "https://app.portflow.app/*"
       ],
       "js": [
-        "relay.js"
+        "relay.js",
+        "evidence-actions.js"
       ],
       "all_frames": true,
       "run_at": "document_start"

@@ -8,6 +8,9 @@ use uuid::Uuid;
 use crate::{export, live, model::*, update};
 
 mod connected;
+mod portfolio_tools;
+
+use portfolio_tools::{Preview, PrimaryCollection, UploadDialog};
 mod updates;
 
 const INK: Color32 = Color32::from_rgb(39, 23, 42);
@@ -25,7 +28,7 @@ const CANVAS: &str = live::HU_LAUNCH;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
-    Dashboard,
+    Preferences,
     Portflow,
     Connect,
     Updates,
@@ -35,7 +38,7 @@ enum Page {
     Goals,
     Feedback,
     Snapshots,
-    Settings,
+    DraftSettings,
 }
 
 enum Editor {
@@ -79,6 +82,10 @@ impl Remove {
 
 enum Action {
     UpdateChannel(update::Channel),
+    SetPrimary(Option<PrimaryCollection>),
+    PickUpload(String),
+    PreviewEvidence(String, String),
+    ShowBrowser,
     CheckUpdates,
     DownloadUpdate,
     RestartForUpdate,
@@ -107,6 +114,9 @@ pub struct App {
     cover: Option<egui::TextureHandle>,
     companion_path: Option<PathBuf>,
     selected_collection: Option<String>,
+    primary: Option<PrimaryCollection>,
+    upload_dialog: Option<UploadDialog>,
+    preview: Option<Preview>,
     workspace: Workspace,
     path: Option<PathBuf>,
     page: Page,
@@ -190,9 +200,12 @@ impl App {
             cover: load_cover(ctx),
             companion_path: None,
             selected_collection: None,
+            primary: None,
+            upload_dialog: None,
+            preview: None,
             workspace: Workspace::default(),
             path,
-            page: Page::Dashboard,
+            page: Page::Portflow,
             search: String::new(),
             editor: None,
             remove: None,
@@ -222,6 +235,7 @@ impl App {
                 ))
             }
         }
+        app.restore_primary();
         app
     }
 
@@ -237,6 +251,19 @@ impl App {
 
     fn apply(&mut self, action: Action, ctx: &egui::Context) -> Result<()> {
         match action {
+            Action::SetPrimary(primary) => {
+                self.set_primary(primary)?;
+                self.selected_collection = None;
+            }
+            Action::PickUpload(collection) => self.pick_upload(collection)?,
+            Action::PreviewEvidence(collection, evidence) => {
+                let title = self.live.preview(collection, evidence)?;
+                self.preview = Some(Preview {
+                    title,
+                    content: None,
+                });
+            }
+            Action::ShowBrowser => self.live.show_browser()?,
             Action::UpdateChannel(channel) => {
                 self.updater.set_channel(channel, ctx)?;
                 self.message = None;
@@ -246,7 +273,13 @@ impl App {
                 self.message = None;
             }
             Action::DownloadUpdate => self.updater.download(ctx)?,
-            Action::RestartForUpdate => self.updater.restart(ctx)?,
+            Action::RestartForUpdate => {
+                ensure!(
+                    !self.live.media_busy(),
+                    "Wait for the current Portflow operation before restarting"
+                );
+                self.updater.restart(ctx)?;
+            }
             Action::ManagedSignIn => {
                 self.page = Page::Connect;
                 self.search.clear();
@@ -289,12 +322,17 @@ impl App {
                     .get(&id)
                     .is_none_or(|list| list.partial)
                     && !self.live.loading_evidence(&id)
+                    && !self.live.media_busy()
                 {
                     self.live.load_evidence(id)?;
                 }
             }
             Action::LoadEvidence(id) => self.live.load_evidence(id)?,
             Action::Disconnect => {
+                ensure!(
+                    !self.live.media_busy(),
+                    "Wait for the current Portflow operation before disconnecting"
+                );
                 self.live.stop();
                 self.managed_started = None;
                 self.selected_collection = None;
@@ -384,6 +422,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.live.poll();
+        self.watch_media(ctx);
         self.updater.poll();
         if let Some(started) = self.managed_started {
             if self.live.connected() {
@@ -407,33 +446,44 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
-        if self.page == Page::Portflow
-            && self.live.connected()
-            && self.selected_collection.as_ref().is_none_or(|id| {
-                !self
-                    .live
-                    .portfolio
-                    .collection_records()
-                    .iter()
-                    .any(|entry| &entry.id == id)
-            })
-            && let Some(id) = self
-                .live
-                .portfolio
-                .collection_records()
-                .first()
-                .map(|entry| entry.id.clone())
-        {
-            self.selected_collection = Some(id.clone());
-            if !self.live.portfolio.evidence.contains_key(&id) {
-                let _ = self.live.load_evidence(id);
+        if self.page == Page::Portflow && self.live.connected() && !self.live.media_busy() {
+            let collections = self.live.portfolio.collection_records();
+            let current = self
+                .selected_collection
+                .as_ref()
+                .is_some_and(|id| collections.iter().any(|entry| &entry.id == id));
+            if !current {
+                let primary = self.primary.as_ref().filter(|primary| {
+                    self.live.portfolio.id.as_ref() == Some(&primary.portfolio_id)
+                });
+                let preferred = primary.and_then(|primary| {
+                    collections
+                        .iter()
+                        .find(|entry| entry.id == primary.collection_id)
+                        .copied()
+                });
+                let default = if primary.is_none() || self.live.portfolio.loaded_collections {
+                    collections.first().copied()
+                } else {
+                    None
+                };
+                if let Some(id) = preferred.or(default).map(|entry| entry.id.clone()) {
+                    self.selected_collection = Some(id.clone());
+                    if !self.live.portfolio.evidence.contains_key(&id) {
+                        let _ = self.live.load_evidence(id);
+                    }
+                }
             }
         }
         if self.live.has_pending_read() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let mut action = None;
-        let modal_open = self.editor.is_some() || self.remove.is_some() || self.restore.is_some();
+        let modal_open = self.editor.is_some()
+            || self.remove.is_some()
+            || self.restore.is_some()
+            || self.preview.is_some()
+            || self.upload_dialog.is_some();
         let sidebar = Frame::new()
             .fill(NAV)
             .inner_margin(Margin::symmetric(16, 23));
@@ -479,13 +529,14 @@ impl eframe::App for App {
             self.message = Some((format!("{error:#}"), true));
         }
         self.dialogs(ctx);
+        self.portfolio_dialogs(ctx);
     }
 }
 
 impl App {
     fn page_key(&self) -> String {
         match self.page {
-            Page::Dashboard => "dashboard".into(),
+            Page::Preferences => "preferences".into(),
             Page::Portflow => "portflow".into(),
             Page::Connect => "connection".into(),
             Page::Updates => "updates".into(),
@@ -495,11 +546,37 @@ impl App {
             Page::Goals => "goals".into(),
             Page::Feedback => "feedback".into(),
             Page::Snapshots => "snapshots".into(),
-            Page::Settings => "settings".into(),
+            Page::DraftSettings => "settings".into(),
         }
     }
 
     fn navigation(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        egui::TopBottomPanel::bottom("sidebar settings")
+            .frame(Frame::new().fill(NAV))
+            .show_inside(ui, |ui| {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.add_space(2.0);
+                    let label = if self.updater.available() {
+                        "Settings  •"
+                    } else {
+                        "Settings"
+                    };
+                    if nav_button(ui, label, self.page.is_preferences()) {
+                        *action = Some(Action::Page(Page::Preferences));
+                    }
+                    let (label, color) = if self.live.connected() {
+                        ("Portflow connected", LIME)
+                    } else {
+                        ("Portflow disconnected", Color32::from_rgb(218, 196, 218))
+                    };
+                    ui.horizontal(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(9.0, 12.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.4, color);
+                        ui.label(RichText::new(label).size(12.0).color(color));
+                    });
+                });
+            });
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 9.0, LIME);
@@ -516,21 +593,8 @@ impl App {
             ui.label(editorial("HavenGolf", 30.0).color(SURFACE));
         });
         ui.add_space(36.0);
-        for (page, label) in [
-            (Page::Dashboard, "Overview"),
-            (Page::Portflow, "Portfolio"),
-            (
-                Page::Updates,
-                if self.updater.available() {
-                    "Updates  •"
-                } else {
-                    "Updates"
-                },
-            ),
-        ] {
-            if nav_button(ui, label, page == self.page) {
-                *action = Some(Action::Page(page));
-            }
+        if nav_button(ui, "Portfolio", self.page == Page::Portflow) {
+            *action = Some(Action::Page(Page::Portflow));
         }
         ui.add_space(17.0);
         ui.separator();
@@ -538,23 +602,6 @@ impl App {
             if nav_button(ui, "Local drafts", false) {
                 *action = Some(Action::Page(Page::Overview));
             }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(2.0);
-                if nav_button(ui, "HU connection", self.page == Page::Connect) {
-                    *action = Some(Action::Page(Page::Connect));
-                }
-                let (label, color) = if self.live.connected() {
-                    ("Portflow connected", LIME)
-                } else {
-                    ("Portflow disconnected", Color32::from_rgb(218, 196, 218))
-                };
-                ui.horizontal(|ui| {
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(9.0, 12.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.4, color);
-                    ui.label(RichText::new(label).size(12.0).color(color));
-                });
-            });
             return;
         }
 
@@ -565,7 +612,7 @@ impl App {
             (Page::Goals, "Learning goals"),
             (Page::Feedback, "Feedback log"),
             (Page::Snapshots, "Snapshots"),
-            (Page::Settings, "Workspace settings"),
+            (Page::DraftSettings, "Workspace settings"),
         ] {
             if nav_button(ui, label, page == self.page && self.search.is_empty()) {
                 *action = Some(Action::Page(page));
@@ -633,8 +680,11 @@ impl App {
 
     fn content(&self, ui: &mut Ui, action: &mut Option<Action>) {
         let portfolio = &self.workspace.portfolio;
+        if self.page.is_preferences() {
+            self.settings_navigation(ui, action);
+        }
         match self.page {
-            Page::Dashboard => self.dashboard(ui, action),
+            Page::Preferences => self.preferences(ui, action),
             Page::Portflow => self.portflow(ui, action),
             Page::Connect => self.connection(ui, action),
             Page::Updates => self.updates(ui, action),
@@ -825,7 +875,7 @@ impl App {
                     });
                 }
             }
-            Page::Settings => {
+            Page::DraftSettings => {
                 header(
                     ui,
                     "Workspace settings",

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::{Ipv4Addr, TcpListener},
     path::Path,
     sync::{
@@ -26,6 +26,10 @@ use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 mod browser;
+mod media;
+
+pub use media::{Capture, MediaError, MediaResult, Upload};
+use media::{Command, MediaOperation, PROTOCOL, UploadSlot};
 
 use browser::ManagedBrowser;
 
@@ -75,6 +79,17 @@ enum Event {
         reason: EvidenceError,
     },
     PortflowUnavailable,
+    PortflowUploaded {
+        request_id: String,
+    },
+    PortflowPreview {
+        request_id: String,
+        capture: Capture,
+    },
+    PortflowMediaError {
+        request_id: String,
+        reason: MediaError,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -101,7 +116,7 @@ impl EvidenceError {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct EvidenceRequest {
     portfolio_id: String,
     collection_id: String,
@@ -126,7 +141,7 @@ pub struct Portfolio {
     pub loaded_collections: bool,
     pub details: BTreeMap<String, PortflowRecord>,
     pub evidence: BTreeMap<String, EvidenceList>,
-    id: Option<String>,
+    pub id: Option<String>,
 }
 
 impl Portfolio {
@@ -160,6 +175,8 @@ pub struct Connection {
     pub portfolio: Portfolio,
     pending_evidence: Option<Pending>,
     pub failed_evidence: Option<(String, EvidenceError)>,
+    media: Option<MediaOperation>,
+    pub media_result: Option<MediaResult>,
 }
 
 impl Connection {
@@ -208,17 +225,12 @@ impl Connection {
                     || self.portfolio.details.contains_key(&id)),
             "Select a collection from the connected Portflow portfolio"
         );
-        let mut queued = bridge
-            .commands
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Could not queue evidence read"))?;
         let request_id = Uuid::new_v4().simple().to_string();
-        *queued = Some(EvidenceRequest {
+        bridge.queue(Command::Read(EvidenceRequest {
             portfolio_id,
             collection_id: id.clone(),
             request_id: request_id.clone(),
-        });
-        bridge.notify.notify_one();
+        }))?;
         self.failed_evidence = None;
         self.pending_evidence = Some(Pending {
             id,
@@ -226,6 +238,15 @@ impl Connection {
             since: Instant::now(),
         });
         Ok(())
+    }
+
+    fn collection_title(&self, id: &str) -> Result<&str> {
+        self.portfolio
+            .collection_records()
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.title.as_str())
+            .context("Select a collection from the connected Portflow portfolio")
     }
 
     pub fn loading_evidence(&self, id: &str) -> bool {
@@ -252,11 +273,21 @@ impl Connection {
         if let Some(bridge) = &self.bridge
             && let Ok(mut queued) = bridge.commands.lock()
         {
-            *queued = None;
+            queued.retain(|command| !command.is_read());
         }
     }
 
     pub fn poll(&mut self) {
+        if let Some(media) = &self.media
+            && media.since.elapsed() >= Duration::from_secs(150)
+        {
+            self.media_result = Some(MediaResult::Failed(if media.upload {
+                MediaError::Unconfirmed
+            } else {
+                MediaError::Preview
+            }));
+            self.clear_media();
+        }
         if self
             .pending_evidence
             .as_ref()
@@ -273,8 +304,8 @@ impl Connection {
         {
             match event {
                 Event::Hello { protocol } => {
-                    self.paired = protocol == 2;
-                    self.needs_companion_update = protocol != 2;
+                    self.paired = protocol == PROTOCOL;
+                    self.needs_companion_update = protocol != PROTOCOL;
                 }
                 Event::Disconnect => self.stop(),
                 Event::PortflowProfile { name } if self.paired => {
@@ -338,9 +369,43 @@ impl Connection {
                         self.failed_evidence = Some((collection_id, reason));
                     }
                 }
+                Event::PortflowUploaded { request_id }
+                    if self
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| media.id == request_id && media.upload) =>
+                {
+                    let collection = self.media.take().unwrap().collection;
+                    self.clear_media();
+                    self.media_result = Some(MediaResult::Uploaded(collection));
+                }
+                Event::PortflowPreview {
+                    request_id,
+                    capture,
+                } if self
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.id == request_id && !media.upload) =>
+                {
+                    self.clear_media();
+                    self.media_result = Some(MediaResult::Preview(capture));
+                }
+                Event::PortflowMediaError { request_id, reason }
+                    if self
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| media.id == request_id) =>
+                {
+                    self.clear_media();
+                    self.media_result = Some(MediaResult::Failed(reason));
+                }
                 Event::PortflowUnavailable => {
                     self.portfolio = Portfolio::default();
                     self.clear_requests();
+                    if self.media_busy() {
+                        self.clear_media();
+                        self.media_result = Some(MediaResult::Failed(MediaError::Session));
+                    }
                 }
                 _ => {}
             }
@@ -352,7 +417,8 @@ struct Bridge {
     address: String,
     launch: Option<String>,
     incoming: Receiver<Event>,
-    commands: Arc<Mutex<Option<EvidenceRequest>>>,
+    commands: Arc<Mutex<VecDeque<Command>>>,
+    upload: Arc<Mutex<UploadSlot>>,
     notify: Arc<Notify>,
     _shutdown: oneshot::Sender<()>,
 }
@@ -362,12 +428,36 @@ struct BridgeState {
     key: String,
     proof: Option<String>,
     sender: SyncSender<Event>,
-    commands: Arc<Mutex<Option<EvidenceRequest>>>,
+    commands: Arc<Mutex<VecDeque<Command>>>,
+    upload: Arc<Mutex<UploadSlot>>,
     notify: Arc<Notify>,
     repaint: eframe::egui::Context,
 }
 
 impl Bridge {
+    fn queue(&self, command: Command) -> Result<()> {
+        let mut queue = self
+            .commands
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Could not queue Portflow operation"))?;
+        if command.is_read() {
+            queue.retain(|item| !item.is_read());
+        }
+        anyhow::ensure!(
+            queue.len() < 8,
+            "The connected browser has too many pending operations"
+        );
+        queue.push_back(command);
+        self.notify.notify_one();
+        Ok(())
+    }
+
+    fn clear_upload(&self) {
+        if let Ok(mut upload) = self.upload.lock() {
+            *upload = None;
+        }
+    }
+
     fn start(repaint: eframe::egui::Context, browser: Option<&ManagedBrowser>) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("Could not start the browser connection")?;
@@ -384,13 +474,15 @@ impl Bridge {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let commands = Arc::new(Mutex::new(None));
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let upload = Arc::new(Mutex::new(None));
         let notify = Arc::new(Notify::new());
         let state = BridgeState {
             key,
             proof,
             sender,
             commands: commands.clone(),
+            upload: upload.clone(),
             notify: notify.clone(),
             repaint,
         };
@@ -405,6 +497,7 @@ impl Bridge {
                         .route("/launch/{key}/{proof}", get(launch_page))
                         .route("/sync/{key}", post(receive))
                         .route("/sync/{key}/events", get(events))
+                        .route("/sync/{key}/upload/{ticket}", get(upload_bytes))
                         .layer(DefaultBodyLimit::max(1024 * 1024))
                         .with_state(state);
                     // Dropping the server immediately invalidates the pairing and closes its socket.
@@ -420,6 +513,7 @@ impl Bridge {
             launch,
             incoming,
             commands,
+            upload,
             notify,
             _shutdown: shutdown,
         })
@@ -460,7 +554,7 @@ async fn receive(
     if key != state.key {
         return StatusCode::UNAUTHORIZED;
     }
-    let unsupported = matches!(&event, Event::Hello { protocol } if *protocol != 2);
+    let unsupported = matches!(&event, Event::Hello { protocol } if *protocol != PROTOCOL);
     if state.sender.try_send(event).is_err() {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -470,6 +564,30 @@ async fn receive(
     } else {
         StatusCode::NO_CONTENT
     }
+}
+
+async fn upload_bytes(
+    State(state): State<BridgeState>,
+    RoutePath((key, ticket)): RoutePath<(String, String)>,
+) -> Response {
+    if key != state.key {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let bytes = state.upload.lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .and_then(|(id, bytes)| (id == &ticket).then(|| bytes.clone()))
+    });
+    let Some(bytes) = bytes else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes.to_vec(),
+    )
+        .into_response()
 }
 
 async fn events(
@@ -484,7 +602,11 @@ async fn events(
         .max_message_size(1024)
         .on_upgrade(move |mut socket| async move {
             loop {
-                let command = state.commands.lock().ok().and_then(|mut slot| slot.take());
+                let command = state
+                    .commands
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.pop_front());
                 if let Some(command) = command {
                     let Ok(payload) = serde_json::to_string(&command) else {
                         break;
@@ -524,6 +646,10 @@ fn write_companion(directory: &Path, managed_key: Option<&str>) -> Result<()> {
         ("worker.js", include_str!("../browser/worker.js")),
         ("observer.js", include_str!("../browser/observer.js")),
         ("relay.js", include_str!("../browser/relay.js")),
+        (
+            "evidence-actions.js",
+            include_str!("../browser/evidence-actions.js"),
+        ),
     ] {
         crate::model::write_atomic(&directory.join(name), contents.as_bytes())?;
     }
@@ -607,12 +733,12 @@ mod tests {
         let address = connection.address().unwrap().to_owned();
         let wrong = format!("{}/wrong", address.rsplit_once('/').unwrap().0);
 
-        assert!(send(&wrong, r#"{"kind":"hello","protocol":2}"#)?.starts_with("HTTP/1.1 401"));
+        assert!(send(&wrong, r#"{"kind":"hello","protocol":3}"#)?.starts_with("HTTP/1.1 401"));
         assert!(send(&address, r#"{"kind":"hello"}"#)?.starts_with("HTTP/1.1 426"));
         poll_until(&mut connection, |connection| {
             connection.needs_companion_update
         });
-        assert!(send(&address, r#"{"kind":"hello","protocol":2}"#)?.starts_with("HTTP/1.1 204"));
+        assert!(send(&address, r#"{"kind":"hello","protocol":3}"#)?.starts_with("HTTP/1.1 204"));
         poll_until(&mut connection, |connection| connection.paired);
         assert!(!connection.connected());
 

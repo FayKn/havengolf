@@ -1,5 +1,5 @@
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (sender.id !== chrome.runtime.id || message.type !== "portflow_command") return;
+  if (sender.id !== chrome.runtime.id || message.type !== "portflow_command" || message.command?.kind !== "read") return;
   window.postMessage({
     source: "havengolf-load-portflow-evidence",
     command: message.command,

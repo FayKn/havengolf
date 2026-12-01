@@ -6,12 +6,16 @@ impl Page {
     pub(super) fn is_live(self) -> bool {
         matches!(
             self,
-            Self::Dashboard | Self::Portflow | Self::Connect | Self::Updates
+            Self::Preferences | Self::Portflow | Self::Connect | Self::Updates
         )
     }
 
+    pub(super) fn is_preferences(self) -> bool {
+        matches!(self, Self::Preferences | Self::Connect | Self::Updates)
+    }
+
     pub(super) fn searchable(self) -> bool {
-        !matches!(self, Self::Connect | Self::Dashboard | Self::Updates)
+        !self.is_preferences()
     }
 }
 
@@ -23,8 +27,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn dashboard(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        let connected = self.live.connected();
+    fn sign_in_cover(&self, ui: &mut Ui, action: &mut Option<Action>) {
         let visual = |ui: &mut Ui| {
             if let Some(cover) = &self.cover {
                 let width = ui.available_width();
@@ -61,11 +64,7 @@ impl App {
             );
             ui.add_space(15.0);
             ui.horizontal_wrapped(|ui| {
-                if connected {
-                    trigger(primary(ui, "Browse collections  →"), action, || {
-                        Action::Page(Page::Portflow)
-                    });
-                } else if self.managed_started.is_some() {
+                if self.managed_started.is_some() {
                     trigger(ui.button("Sign-in in progress"), action, || {
                         Action::Page(Page::Connect)
                     });
@@ -81,52 +80,18 @@ impl App {
         };
         ui.add_space(11.0);
         split(ui, 0.52, |ui| introduction(ui, action), visual);
-        ui.add_space(29.0);
-
-        let portfolio = &self.live.portfolio;
-        card(ui, SURFACE, |ui| {
-            panel_head(ui, "Collections", Page::Portflow, action);
-            let collections = portfolio.collection_records();
-            if collections.is_empty() {
-                let message = if !connected {
-                    "Sign in to see your Portflow collections."
-                } else if portfolio.loaded_collections {
-                    "Portflow returned no collections."
-                } else {
-                    "Waiting for collections. Open Portfolio in the connected browser if they don’t appear."
-                };
-                panel_empty(ui, message);
-            } else {
-                for collection in collections.iter().take(6) {
-                    let detail =
-                        portfolio
-                            .evidence
-                            .get(&collection.id)
-                            .map_or_else(String::new, |list| {
-                                if list.partial {
-                                    format!("{} evidence items loaded", list.entries.len())
-                                } else {
-                                    format!("{} evidence items", list.entries.len())
-                                }
-                            });
-                    dashboard_row(ui, &collection.title, &detail, action, || {
-                        Some(Action::SelectCollection(collection.id.clone()))
-                    });
-                }
-            }
-        });
     }
 
     pub(super) fn portflow(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        if !self.live.connected() {
+            self.sign_in_cover(ui, action);
+            return;
+        }
         header(
             ui,
             "Portfolio",
-            "Collections and evidence loaded from your paired Portflow tab.",
+            "Browse and manage evidence in your Portflow collections.",
         );
-        if !self.live.connected() {
-            self.connect_prompt(ui, action);
-            return;
-        }
         let portfolio = &self.live.portfolio;
         if let Some(name) = &portfolio.profile
             && !name.is_empty()
@@ -191,6 +156,21 @@ impl App {
             card(ui, SURFACE, |ui| {
                 ui.label(editorial(&selected.title, 38.0));
                 let evidence = portfolio.evidence.get(&selected.id);
+                trigger(
+                    ui.add_enabled(
+                        !self.live.media_busy(),
+                        egui::Button::new("Upload file evidence"),
+                    ),
+                    current_action,
+                    || Action::PickUpload(selected.id.clone()),
+                );
+                if self.live.media_busy() && self.preview.is_none() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        muted(ui, "Working in Portflow…");
+                    });
+                }
+
                 if self.live.loading_evidence(&selected.id) {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -209,9 +189,11 @@ impl App {
                     } else {
                         "Load evidence"
                     };
-                    trigger(ui.button(label), current_action, || {
-                        Action::LoadEvidence(selected.id.clone())
-                    });
+                    trigger(
+                        ui.add_enabled(!self.live.media_busy(), egui::Button::new(label)),
+                        current_action,
+                        || Action::LoadEvidence(selected.id.clone()),
+                    );
                 }
                 if let Some((id, reason)) = &self.live.failed_evidence
                     && id == &selected.id
@@ -231,10 +213,22 @@ impl App {
                         collection_matches || self.matches(&[&item.title, &item.format])
                     }) {
                         ui.separator();
-                        ui.label(display(&item.title, 16.0));
-                        if !item.format.is_empty() {
-                            muted(ui, &item.format);
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(display(&item.title, 16.0));
+                                if !item.format.is_empty() {
+                                    muted(ui, &item.format);
+                                }
+                            });
+                            trigger(
+                                ui.add_enabled(
+                                    !self.live.media_busy(),
+                                    egui::Button::new("Preview"),
+                                ),
+                                current_action,
+                                || Action::PreviewEvidence(selected.id.clone(), item.id.clone()),
+                            );
+                        });
                     }
                 }
             });
@@ -275,6 +269,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     trigger(primary(ui, "Open portfolio"), action, || {
                         Action::Page(Page::Portflow)
+                    });
+                    trigger(ui.button("Show Portflow browser  ↗"), action, || {
+                        Action::ShowBrowser
                     });
                     trigger(ui.button("Disconnect"), action, || Action::Disconnect);
                 });
@@ -329,19 +326,6 @@ impl App {
             });
     }
 
-    fn connect_prompt(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        card(ui, SOFT, |ui| {
-            ui.label(editorial("Sign in with HU", 34.0));
-            muted(
-                ui,
-                "Connect to load your Portflow collections and evidence.",
-            );
-            trigger(primary(ui, "Open sign-in window  ↗"), action, || {
-                Action::ManagedSignIn
-            });
-        });
-    }
-
     fn matches(&self, fields: &[&str]) -> bool {
         let needle = self.search.trim().to_lowercase();
         needle.is_empty()
@@ -379,52 +363,4 @@ fn split(ui: &mut Ui, left_fraction: f32, left: impl FnOnce(&mut Ui), right: imp
         ui.add_space(14.0);
         right(ui);
     }
-}
-
-fn panel_head(ui: &mut Ui, text: &str, page: Page, action: &mut Option<Action>) {
-    ui.horizontal(|ui| {
-        ui.label(editorial(text, 34.0));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            trigger(
-                ui.add(egui::Button::new("View all  →").frame(false)),
-                action,
-                || Action::Page(page),
-            );
-        });
-    });
-}
-
-fn panel_empty(ui: &mut Ui, text: &str) {
-    ui.add_space(7.0);
-    muted(ui, text);
-    ui.add_space(16.0);
-}
-
-fn dashboard_row(
-    ui: &mut Ui,
-    title: &str,
-    detail: &str,
-    action: &mut Option<Action>,
-    next: impl FnOnce() -> Option<Action>,
-) {
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_max_width((ui.available_width() - 52.0).max(0.0));
-            ui.label(display(title, 16.0));
-            if !detail.is_empty() {
-                muted(ui, detail);
-            }
-        });
-        if let Some(next) = next() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                trigger(
-                    ui.add(egui::Button::new("→").frame(false))
-                        .on_hover_text(title),
-                    action,
-                    || next,
-                );
-            });
-        }
-    });
 }
