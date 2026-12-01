@@ -1,3 +1,5 @@
+importScripts("managed.js");
+
 const launch = "https://canvas.hu.nl/accounts/1/external_tools/1134";
 const portflowOrigins = new Set(["https://portfolio.drieam.app", "https://app.portflow.app"]);
 const launchPath = url => typeof url === "string" && url.split(/[?#]/)[0] === launch;
@@ -14,7 +16,27 @@ async function post(pairing, data) {
   });
 }
 
+async function managedPair(sender) {
+  const localKey = globalThis.havengolfManagedKey;
+  if (!localKey || sender.frameId !== 0 || typeof sender.tab?.id !== "number") return {};
+  const page = new URL(sender.url);
+  const match = page.pathname.match(/^\/launch\/([0-9a-f]{32})\/([0-9a-f]{64})$/);
+  if (page.protocol !== "http:" || page.hostname !== "127.0.0.1" || !page.port || !match) return {};
+  const [, session, proof] = match;
+  const address = page.origin + "/sync/" + session;
+  const text = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", text.encode(localKey), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const signature = Uint8Array.from(proof.match(/../g), byte => parseInt(byte, 16));
+  if (!await crypto.subtle.verify("HMAC", key, signature, text.encode(address))) return {};
+  const pairing = { address, tabId: sender.tab.id };
+  const response = await post(pairing, { kind: "hello" });
+  if (response.status !== 204) return { message: "This sign-in attempt expired. Start a new one in HavenGolf." };
+  await chrome.storage.session.set({ pairing });
+  return { proceed: true };
+}
+
 async function handle(message, sender) {
+  if (message.type === "managed_launch") return managedPair(sender);
   const { pairing } = await chrome.storage.session.get("pairing");
   if (sender.url === chrome.runtime.getURL("popup.html")) {
     if (message.type === "disconnect") {

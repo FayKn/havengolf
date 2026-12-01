@@ -1,0 +1,168 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, ensure};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use uuid::Uuid;
+
+pub(super) struct ManagedBrowser {
+    executable: PathBuf,
+    profile: PathBuf,
+    companion: PathBuf,
+    signing_key: String,
+}
+
+impl ManagedBrowser {
+    pub fn prepare(data_dir: &Path) -> Result<Self> {
+        let executable = locate()
+            .context("Brave or Chromium was not found. Use an existing browser to connect.")?;
+        let root = data_dir.join("Sign-in browser");
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&root)
+            .context("Could not prepare the sign-in browser profile")?;
+        let signing_key = signing_key(&root)?;
+        let companion = root.join("companion");
+        fs::create_dir_all(&companion)?;
+        super::write_companion(&companion, Some(&signing_key))?;
+        Ok(Self {
+            executable,
+            profile: root.join("profile"),
+            companion,
+            signing_key,
+        })
+    }
+
+    pub fn proof(&self, address: &str) -> String {
+        proof(&self.signing_key, address)
+    }
+
+    pub fn open(&self, launch: &str) -> Result<()> {
+        let mut child = Command::new(&self.executable)
+            .arg(path_option("--user-data-dir=", &self.profile))
+            .arg(path_option("--load-extension=", &self.companion))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--new-window",
+                launch,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not open the HU sign-in window")?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
+fn proof(key: &str, address: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(address.as_bytes());
+    format!("{:x}", mac.finalize().into_bytes())
+}
+
+fn path_option(option: &str, path: &Path) -> std::ffi::OsString {
+    let mut result = std::ffi::OsString::from(option);
+    result.push(path);
+    result
+}
+
+fn signing_key(root: &Path) -> Result<String> {
+    let file = root.join("launch-key");
+    if !file.is_file() {
+        let mut temp = tempfile::NamedTempFile::new_in(root)?;
+        write!(
+            temp,
+            "{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        )?;
+        if let Err(error) = temp.persist_noclobber(&file)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.error.into());
+        }
+    }
+    let key = fs::read_to_string(file)?;
+    ensure!(
+        key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Invalid sign-in profile key. Use an existing browser to connect."
+    );
+    Ok(key)
+}
+
+fn locate() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Some(paths) = std::env::var_os("PATH") {
+        for name in [
+            "brave-browser",
+            "brave-browser-stable",
+            "brave",
+            "chromium",
+            "chromium-browser",
+        ] {
+            candidates.extend(
+                std::env::split_paths(&paths)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(name)),
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(dirs) = directories::BaseDirs::new() {
+            roots.push(dirs.home_dir().join("Applications"));
+        }
+        for root in roots {
+            candidates.push(root.join("Brave Browser.app/Contents/MacOS/Brave Browser"));
+            candidates.push(root.join("Chromium.app/Contents/MacOS/Chromium"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    for variable in [
+        "LOCALAPPDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "ProgramW6432",
+    ] {
+        if let Some(root) = std::env::var_os(variable).map(PathBuf::from) {
+            candidates.push(root.join("BraveSoftware/Brave-Browser/Application/brave.exe"));
+            candidates.push(root.join("Chromium/Application/chrome.exe"));
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_launch_proof_is_bound_to_the_exact_loopback_address() {
+        let first = proof("test-key", "http://127.0.0.1:8000/sync/key");
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, proof("test-key", "http://127.0.0.1:8001/sync/key"));
+        assert_ne!(
+            first,
+            proof("another-key", "http://127.0.0.1:8000/sync/key")
+        );
+    }
+}

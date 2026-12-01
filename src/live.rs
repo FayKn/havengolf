@@ -14,13 +14,17 @@ use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    routing::post,
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+mod browser;
+
+use browser::ManagedBrowser;
 
 pub const HU_LAUNCH: &str = "https://canvas.hu.nl/accounts/1/external_tools/1134";
 pub const HU_CANVAS: &str = "https://canvas.hu.nl";
@@ -137,7 +141,17 @@ pub struct Connection {
 impl Connection {
     pub fn start(&mut self, ctx: &eframe::egui::Context) -> Result<()> {
         self.stop();
-        self.bridge = Some(Bridge::start(ctx.clone())?);
+        self.bridge = Some(Bridge::start(ctx.clone(), None)?);
+        Ok(())
+    }
+
+    pub fn start_managed(&mut self, ctx: &eframe::egui::Context, data_dir: &Path) -> Result<()> {
+        let browser = ManagedBrowser::prepare(data_dir)?;
+        let bridge = Bridge::start(ctx.clone(), Some(&browser))?;
+        let launch = bridge.launch.as_deref().context("Missing sign-in launch")?;
+        browser.open(launch)?;
+        self.stop();
+        self.bridge = Some(bridge);
         Ok(())
     }
 
@@ -292,6 +306,7 @@ impl Connection {
 
 struct Bridge {
     address: String,
+    launch: Option<String>,
     incoming: Receiver<Event>,
     commands: Arc<Mutex<Option<EvidenceRequest>>>,
     _shutdown: oneshot::Sender<()>,
@@ -300,19 +315,24 @@ struct Bridge {
 #[derive(Clone)]
 struct BridgeState {
     key: String,
+    proof: Option<String>,
     sender: SyncSender<Event>,
     commands: Arc<Mutex<Option<EvidenceRequest>>>,
     repaint: eframe::egui::Context,
 }
 
 impl Bridge {
-    fn start(repaint: eframe::egui::Context) -> Result<Self> {
+    fn start(repaint: eframe::egui::Context, browser: Option<&ManagedBrowser>) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("Could not start the browser connection")?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let key = Uuid::new_v4().simple().to_string();
         let address = format!("http://127.0.0.1:{port}/sync/{key}");
+        let proof = browser.map(|browser| browser.proof(&address));
+        let launch = proof
+            .as_ref()
+            .map(|proof| format!("http://127.0.0.1:{port}/launch/{key}/{proof}"));
         let (sender, incoming) = mpsc::sync_channel(64);
         let (shutdown, closed) = oneshot::channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -321,6 +341,7 @@ impl Bridge {
         let commands = Arc::new(Mutex::new(None));
         let state = BridgeState {
             key,
+            proof,
             sender,
             commands: commands.clone(),
             repaint,
@@ -333,6 +354,7 @@ impl Bridge {
                         return;
                     };
                     let service = Router::new()
+                        .route("/launch/{key}/{proof}", get(launch_page))
                         .route("/sync/{key}", post(receive))
                         .route("/sync/{key}/command", post(command))
                         .layer(DefaultBodyLimit::max(1024 * 1024))
@@ -347,11 +369,38 @@ impl Bridge {
             })?;
         Ok(Self {
             address,
+            launch,
             incoming,
             commands,
             _shutdown: shutdown,
         })
     }
+}
+
+async fn launch_page(
+    State(state): State<BridgeState>,
+    RoutePath((key, proof)): RoutePath<(String, String)>,
+) -> Response {
+    if key != state.key || state.proof.as_deref() != Some(&proof) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    const PAGE: &str = r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<title>HavenGolf · HU sign-in</title><style>body{margin:12vh auto;padding:24px;
+max-width:520px;background:#f8f2eb;color:#27162b;font:17px/1.6 system-ui}
+h1{font:48px Georgia,serif}</style><main id="havengolf-launch"><h1>HU sign-in</h1>
+<p id="status">Opening Canvas. If this page stays open, use the existing-browser option in HavenGolf.</p></main></html>"#;
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+            ),
+        ],
+        Html(PAGE),
+    )
+        .into_response()
 }
 
 async fn receive(
@@ -387,8 +436,13 @@ pub fn export_companion(parent: &Path) -> Result<std::path::PathBuf> {
     // Reserve a new directory so loading the companion can never overwrite user files.
     std::fs::create_dir(&directory)
         .context("Choose a folder without an existing HavenGolf Browser Companion directory")?;
+    write_companion(&directory, None)?;
+    Ok(directory)
+}
+
+fn write_companion(directory: &Path, managed_key: Option<&str>) -> Result<()> {
     for (name, contents) in [
-        ("manifest.json", include_str!("../browser/manifest.json")),
+        ("bootstrap.js", include_str!("../browser/bootstrap.js")),
         ("popup.html", include_str!("../browser/popup.html")),
         ("popup.js", include_str!("../browser/popup.js")),
         ("canvas.js", include_str!("../browser/canvas.js")),
@@ -402,7 +456,33 @@ pub fn export_companion(parent: &Path) -> Result<std::path::PathBuf> {
         &directory.join("icon.png"),
         include_bytes!("../browser/icon.png"),
     )?;
-    Ok(directory)
+    let source = include_str!("../browser/manifest.json");
+    if let Some(key) = managed_key {
+        let mut manifest: serde_json::Value = serde_json::from_str(source)?;
+        manifest["content_scripts"]
+            .as_array_mut()
+            .context("Browser manifest has no scripts")?
+            .push(serde_json::json!({
+                "matches": ["http://127.0.0.1/*"],
+                "js": ["bootstrap.js"],
+                "run_at": "document_end"
+            }));
+        crate::model::write_atomic(
+            &directory.join("managed.js"),
+            format!("globalThis.havengolfManagedKey = {key:?};\n").as_bytes(),
+        )?;
+        crate::model::write_atomic(
+            &directory.join("manifest.json"),
+            &serde_json::to_vec_pretty(&manifest)?,
+        )?;
+    } else {
+        crate::model::write_atomic(
+            &directory.join("managed.js"),
+            include_bytes!("../browser/managed.js"),
+        )?;
+        crate::model::write_atomic(&directory.join("manifest.json"), source.as_bytes())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

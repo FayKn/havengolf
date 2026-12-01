@@ -61,7 +61,7 @@ jobs:
           test "$status" -eq 124
           mkdir -p dist staging/"$PACKAGE"
           install -m 755 target/"$TARGET"/release/havengolf staging/"$PACKAGE"/havengolf
-          cp README.md assets/fonts/OFL.txt staging/"$PACKAGE"/
+          cp README.md assets/fonts/OFL.txt assets/fonts/InstrumentSerif-OFL.txt staging/"$PACKAGE"/
           cp -R browser "staging/$PACKAGE/HavenGolf Browser Companion"
           tar -czf "dist/$PACKAGE.tar.gz" -C staging "$PACKAGE"
       - name: Package macOS
@@ -82,7 +82,7 @@ jobs:
             -c 'Add :NSHighResolutionCapable bool true' "$app/Contents/Info.plist"
           codesign --force --sign - "$app"
           codesign --verify "$app"
-          cp README.md assets/fonts/OFL.txt staging/
+          cp README.md assets/fonts/OFL.txt assets/fonts/InstrumentSerif-OFL.txt staging/
           cp -R browser 'staging/HavenGolf Browser Companion'
           ditto -c -k staging "dist/$PACKAGE.zip"
       - name: Package Windows
@@ -91,7 +91,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist, staging
           Copy-Item "target/$env:TARGET/release/havengolf.exe" staging/HavenGolf.exe
-          Copy-Item README.md, assets/fonts/OFL.txt staging/
+          Copy-Item README.md, assets/fonts/OFL.txt, assets/fonts/InstrumentSerif-OFL.txt staging/
           Copy-Item -Recurse browser "staging/HavenGolf Browser Companion"
           Compress-Archive -Path staging/* -DestinationPath "dist/$env:PACKAGE.zip"
       - uses: actions/upload-artifact@v4

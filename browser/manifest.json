@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HavenGolf for HU Canvas",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Read your HU Canvas courses and Portflow portfolio into HavenGolf.",
   "permissions": ["storage"],
   "host_permissions": ["https://canvas.hu.nl/*", "http://127.0.0.1/*"],

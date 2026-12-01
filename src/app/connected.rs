@@ -26,141 +26,197 @@ impl App {
 
     pub(super) fn dashboard(&self, ui: &mut Ui, action: &mut Option<Action>) {
         let canvas = self.live.canvas.as_ref();
-        let greeting = canvas.map_or_else(
-            || "Your Open-ICT dashboard".into(),
-            |data| format!("Welcome, {}", data.name),
-        );
-        let headline = if canvas.is_some() {
-            "Courses, deadlines and portfolio evidence"
-        } else {
-            "Bring your Canvas work and Portflow portfolio into one view."
-        };
-
-        hero(ui, &greeting, headline, |ui| {
-            if canvas.is_some() {
-                trigger(ui.button("Go to Portflow portfolio"), action, || {
-                    Action::Page(Page::Portflow)
-                });
-            } else {
-                trigger(primary(ui, "Connect HU Canvas"), action, || {
-                    Action::Page(Page::Connect)
-                });
-            }
-        });
-        ui.add_space(14.0);
-
-        if let Some(canvas) = canvas {
-            ui.columns(3, |columns| {
-                metric(&mut columns[0], canvas.courses.len(), "Canvas courses");
-                metric(
-                    &mut columns[1],
-                    canvas.upcoming.len(),
-                    "Upcoming items loaded",
-                );
-                if self.live.portfolio.loaded_collections {
-                    metric(
-                        &mut columns[2],
-                        self.live.portfolio.collections.len(),
-                        "Portflow collections",
-                    );
+        let visual = |ui: &mut Ui| {
+            if let Some(cover) = &self.cover {
+                let width = ui.available_width();
+                let height = (width * 0.63).clamp(170.0, 269.0);
+                let ratio = width / height;
+                let image_ratio = cover.size_vec2().x / cover.size_vec2().y;
+                let (x, y) = if ratio < image_ratio {
+                    (ratio / image_ratio, 1.0)
                 } else {
-                    card(&mut columns[2], Color32::WHITE, |ui| {
-                        ui.label(display("Portflow", 23.0));
-                        muted(
-                            ui,
-                            if self.live.portfolio.profile.is_some() {
-                                "Portfolio open"
-                            } else {
-                                "Launch from Canvas"
-                            },
-                        );
+                    (1.0, image_ratio / ratio)
+                };
+                let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), egui::vec2(x, y));
+                ui.add(
+                    egui::Image::from_texture(cover)
+                        .fit_to_exact_size(egui::vec2(width, height))
+                        .maintain_aspect_ratio(false)
+                        .uv(uv)
+                        .corner_radius(10),
+                );
+            }
+        };
+        let introduction = |ui: &mut Ui, action: &mut Option<Action>| {
+            ui.add_space(12.0);
+            let font_size = if ui.available_width() >= 380.0 {
+                85.0
+            } else {
+                67.0
+            };
+            ui.label(editorial("Your workspace", font_size));
+            ui.label(
+                RichText::new("Coursework and evidence from your HU Canvas and Portflow accounts.")
+                    .size(17.0)
+                    .color(MUTED),
+            );
+            ui.add_space(15.0);
+            ui.horizontal_wrapped(|ui| {
+                if canvas.is_some() {
+                    trigger(primary(ui, "Browse courses  →"), action, || {
+                        Action::Page(Page::CanvasCourses)
+                    });
+                    trigger(ui.button("View portfolio"), action, || {
+                        Action::Page(Page::Portflow)
+                    });
+                } else if self.managed_started.is_some() {
+                    trigger(ui.button("Sign-in in progress"), action, || {
+                        Action::Page(Page::Connect)
+                    });
+                } else {
+                    trigger(primary(ui, "Sign in with HU  →"), action, || {
+                        Action::ManagedSignIn
+                    });
+                    trigger(ui.button("Connection options"), action, || {
+                        Action::Page(Page::Connect)
                     });
                 }
             });
-            ui.add_space(15.0);
-            section(ui, "Upcoming in Canvas");
-            self.upcoming(ui, canvas, action);
-        } else {
-            ui.columns(2, |columns| {
-                card(&mut columns[0], Color32::WHITE, |ui| {
-                    ui.label(display("Canvas", 21.0));
-                    muted(
-                        ui,
-                        "See active courses and upcoming assignments from your HU account.",
-                    );
-                });
-                card(&mut columns[1], Color32::WHITE, |ui| {
-                    ui.label(display("Portflow", 21.0));
-                    muted(
-                        ui,
-                        "See collections and evidence from the portfolio opened in Canvas.",
-                    );
-                });
+        };
+        ui.add_space(11.0);
+        split(ui, 0.52, |ui| introduction(ui, action), visual);
+        ui.add_space(29.0);
+
+        let upcoming = |ui: &mut Ui, action: &mut Option<Action>| {
+            card(ui, SOFT, |ui| {
+                panel_head(ui, "Upcoming work", Page::CanvasCourses, action);
+                match canvas {
+                    Some(data) if !data.upcoming.is_empty() => {
+                        for record in data.upcoming.iter().take(4) {
+                            dashboard_row(
+                                ui,
+                                &record.title,
+                                &local_date(&record.detail),
+                                action,
+                                || record.url().map(Action::OpenLink),
+                            );
+                        }
+                    }
+                    Some(_) => panel_empty(ui, "No upcoming assignments or events in Canvas."),
+                    None => panel_empty(ui, "Sign in to see Canvas due dates here."),
+                }
             });
+        };
+        let collections = |ui: &mut Ui, action: &mut Option<Action>| {
+            card(ui, SURFACE, |ui| {
+                panel_head(ui, "Portfolio", Page::Portflow, action);
+                let portfolio = &self.live.portfolio;
+                if canvas.is_none() {
+                    panel_empty(ui, "Your Portflow collections will appear here.");
+                } else if portfolio.collections.is_empty() {
+                    panel_empty(
+                        ui,
+                        if portfolio.loaded_collections {
+                            "Portflow returned no collections."
+                        } else {
+                            "Open Portfolio in the HU sign-in window to load collections."
+                        },
+                    );
+                } else {
+                    for collection in portfolio.collections.iter().take(4) {
+                        dashboard_row(ui, &collection.title, "", action, || {
+                            Some(Action::SelectCollection(collection.id.clone()))
+                        });
+                    }
+                }
+            });
+        };
+
+        // These panels share an action queue, so the two columns are drawn in order.
+        if ui.available_width() >= 680.0 {
+            ui.columns(2, |columns| {
+                upcoming(&mut columns[0], action);
+                collections(&mut columns[1], action);
+            });
+        } else {
+            upcoming(ui, action);
+            collections(ui, action);
         }
     }
 
     pub(super) fn canvas_courses(&self, ui: &mut Ui, action: &mut Option<Action>) {
         header(
             ui,
-            "Canvas courses",
-            "Active enrollments from your Hogeschool Utrecht account.",
+            "Courses",
+            "Active enrollments from your HU Canvas account.",
         );
         let Some(canvas) = &self.live.canvas else {
             self.connect_prompt(ui, action);
             return;
         };
-        if canvas.courses_partial {
-            muted(
-                ui,
-                "Canvas returned a partial course list. Refresh the paired tab to try again.",
-            );
-        }
-        let mut found = false;
-        for course in &canvas.courses {
-            if self.matches(&[&course.title, &course.detail]) {
-                data_row(ui, &course.title, &course.detail, course.url(), action);
-                found = true;
-            }
-        }
-        if !found {
-            empty(ui, self.empty_result("No active courses were loaded."));
-        }
-        ui.add_space(16.0);
-        section(ui, "Upcoming assignments and events");
-        self.upcoming(ui, canvas, action);
-    }
 
-    fn upcoming(&self, ui: &mut Ui, canvas: &live::Canvas, action: &mut Option<Action>) {
-        if canvas.upcoming_partial {
-            muted(
-                ui,
-                "Showing up to 25 upcoming items. Open Canvas for the full calendar.",
-            );
-        }
-        let mut found = false;
-        for item in &canvas.upcoming {
-            if self.matches(&[&item.title, &item.detail]) {
-                let date = DateTime::parse_from_rfc3339(&item.detail)
-                    .map(|date| {
-                        date.with_timezone(&Local)
-                            .format("%a %d %b · %H:%M")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|_| item.detail.clone());
-                data_row(ui, &item.title, &date, item.url(), action);
-                found = true;
-            }
-        }
-        if !found {
-            empty(ui, self.empty_result("No upcoming items were loaded."));
+        let list = |ui: &mut Ui, current_action: &mut Option<Action>| {
+            card(ui, SURFACE, |ui| {
+                ui.label(editorial("Active courses", 34.0));
+                if canvas.courses_partial {
+                    muted(
+                        ui,
+                        "Canvas returned a partial course list. Reload the connected tab to try again.",
+                    );
+                }
+                let mut found = false;
+                for course in &canvas.courses {
+                    if self.matches(&[&course.title, &course.detail]) {
+                        dashboard_row(ui, &course.title, &course.detail, current_action, || {
+                            course.url().map(Action::OpenLink)
+                        });
+                        found = true;
+                    }
+                }
+                if !found {
+                    panel_empty(ui, self.empty_result("No active courses were loaded."));
+                }
+            });
+        };
+        let upcoming = |ui: &mut Ui, current_action: &mut Option<Action>| {
+            card(ui, SOFT, |ui| {
+                ui.label(editorial("Upcoming work", 34.0));
+                if canvas.upcoming_partial {
+                    muted(ui, "Showing up to 25 upcoming items.");
+                }
+                let mut found = false;
+                for item in &canvas.upcoming {
+                    if self.matches(&[&item.title, &item.detail]) {
+                        dashboard_row(
+                            ui,
+                            &item.title,
+                            &local_date(&item.detail),
+                            current_action,
+                            || item.url().map(Action::OpenLink),
+                        );
+                        found = true;
+                    }
+                }
+                if !found {
+                    panel_empty(ui, self.empty_result("No upcoming items were loaded."));
+                }
+            });
+        };
+        if ui.available_width() >= 680.0 {
+            ui.columns(2, |columns| {
+                list(&mut columns[0], action);
+                upcoming(&mut columns[1], action);
+            });
+        } else {
+            list(ui, action);
+            upcoming(ui, action);
         }
     }
 
     pub(super) fn portflow(&self, ui: &mut Ui, action: &mut Option<Action>) {
         header(
             ui,
-            "Portflow portfolio",
+            "Portfolio",
             "Collections and evidence loaded from your paired Portflow tab.",
         );
         if self.live.canvas.is_none() {
@@ -169,7 +225,7 @@ impl App {
         }
         let portfolio = &self.live.portfolio;
         if portfolio.profile.is_none() {
-            card(ui, Color32::WHITE, |ui| {
+            card(ui, SURFACE, |ui| {
                 ui.label(display("Waiting for Portflow", 22.0));
                 muted(
                     ui,
@@ -218,13 +274,13 @@ impl App {
             .copied()
             .unwrap_or(first);
         let collection_list = |ui: &mut Ui, current_action: &mut Option<Action>| {
-            card(ui, Color32::WHITE, |ui| {
-                ui.label(display("Collections", 19.0));
+            card(ui, SURFACE, |ui| {
+                ui.label(editorial("Collections", 31.0));
                 for collection in &entries {
                     let is_selected = collection.id == selected.id;
                     let response = ui.add(
                         egui::Button::new(&collection.title)
-                            .fill(if is_selected { SOFT } else { Color32::WHITE })
+                            .fill(if is_selected { SOFT } else { SURFACE })
                             .stroke(Stroke::NONE)
                             .min_size(egui::vec2(ui.available_width(), 32.0))
                             .corner_radius(6)
@@ -239,8 +295,8 @@ impl App {
             });
         };
         let details = |ui: &mut Ui, current_action: &mut Option<Action>| {
-            card(ui, Color32::WHITE, |ui| {
-                ui.label(display(&selected.title, 24.0));
+            card(ui, SURFACE, |ui| {
+                ui.label(editorial(&selected.title, 38.0));
                 let evidence = portfolio.evidence.get(&selected.id);
                 if self.live.loading_evidence(&selected.id) {
                     ui.horizontal(|ui| {
@@ -311,104 +367,83 @@ impl App {
     }
 
     pub(super) fn connection(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        header(
+        title(ui, "HU connection");
+        muted(
             ui,
-            "HU connection",
-            "Use your browser’s Canvas sign-in to connect this desktop session.",
+            "Sign in to load Canvas and Portflow into your workspace.",
         );
-        card(ui, Color32::WHITE, |ui| {
-            ui.label(display("Session status", 22.0));
-            let (canvas, color) = if let Some(canvas) = &self.live.canvas {
-                (format!("Canvas connected as {}", canvas.name), SUCCESS)
-            } else if self.live.canvas_unavailable {
-                (
-                    "Canvas sign-in needs attention. Sign in, then refresh the paired tab.".into(),
-                    ERROR,
-                )
-            } else if self.live.paired {
-                ("Browser paired · waiting for Canvas profile".into(), ACCENT)
-            } else if self.live.address().is_some() {
-                ("Waiting for the browser companion to pair".into(), ACCENT)
-            } else {
-                ("Desktop session disconnected".into(), MUTED)
-            };
-            ui.label(display(canvas, 15.0).color(color));
-            if self.live.canvas.is_some() {
+        ui.add_space(14.0);
+        card(ui, SOFT, |ui| {
+            if let Some(canvas) = &self.live.canvas {
+                ui.label(editorial(format!("Connected as {}", canvas.name), 34.0));
                 muted(
                     ui,
                     if self.live.portfolio.profile.is_some() {
-                        "Portflow profile verified."
+                        "Canvas and Portflow are available."
                     } else {
-                        "Waiting for the Portflow profile in the Canvas frame."
+                        "Canvas is ready. Open Portflow in the connected browser window."
                     },
                 );
+                ui.horizontal_wrapped(|ui| {
+                    trigger(primary(ui, "Back to Today"), action, || {
+                        Action::Page(Page::Dashboard)
+                    });
+                    trigger(ui.button("Disconnect"), action, || Action::Disconnect);
+                });
+            } else if self.managed_started.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(editorial("Finish signing in", 34.0));
+                });
+                muted(
+                    ui,
+                    "Complete your HU sign-in in the browser window. HavenGolf will open your workspace when Canvas is ready.",
+                );
+                trigger(ui.button("Cancel sign-in"), action, || Action::Disconnect);
+            } else {
+                ui.label(editorial("Sign in with HU", 34.0));
+                muted(
+                    ui,
+                    "Opens a dedicated Brave or Chromium window. Return here after signing in.",
+                );
+                trigger(primary(ui, "Open sign-in window  ↗"), action, || {
+                    Action::ManagedSignIn
+                });
             }
-            ui.horizontal_wrapped(|ui| {
-                if self.live.address().is_some() {
-                    if self.live.canvas.is_none() {
-                        trigger(ui.button("Copy pairing address"), action, || {
-                            Action::CopyPairing
-                        });
-                    } else {
-                        trigger(primary(ui, "Go to dashboard"), action, || {
-                            Action::Page(Page::Dashboard)
-                        });
-                    }
-                    trigger(ui.button("Disconnect desktop"), action, || {
-                        Action::Disconnect
-                    });
-                } else {
-                    trigger(primary(ui, "Start pairing"), action, || {
-                        Action::StartPairing
-                    });
-                }
-            });
         });
         if self.live.canvas.is_some() {
             return;
         }
-        ui.add_space(8.0);
-        card(ui, Color32::WHITE, |ui| {
-            ui.label(display("Install the browser companion once", 21.0));
-            muted(
-                ui,
-                "Save the companion folder. In Chrome, Brave, or Edge, open the browser’s Extensions page, turn on Developer mode, and choose Load unpacked. Select the saved folder.",
-            );
-            trigger(ui.button("Save companion folder"), action, || {
-                Action::ExportCompanion
+
+        ui.add_space(16.0);
+        egui::CollapsingHeader::new(display("Use an existing browser", 16.0))
+            .open(self.manual_setup.then_some(true))
+            .show(ui, |ui| {
+                muted(ui, "Load the bundled HavenGolf Browser Companion folder using Developer mode in Brave, Chrome, or Edge.");
+                trigger(ui.button("Save companion folder"), action, || Action::ExportCompanion);
+                if let Some(path) = &self.companion_path {
+                    ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(MUTED)).selectable(true));
+                }
+                ui.add_space(6.0);
+                muted(ui, "Start pairing, then paste the copied address in the companion on your signed-in HU Portflow tab.");
+                ui.horizontal_wrapped(|ui| {
+                    if self.managed_started.is_none() && self.live.address().is_some() {
+                        trigger(ui.button("Copy pairing address"), action, || Action::CopyPairing);
+                        trigger(ui.button("Cancel pairing"), action, || Action::Disconnect);
+                    } else {
+                        trigger(ui.button("Start pairing"), action, || Action::StartPairing);
+                    }
+                    trigger(ui.button("Open HU Portflow  ↗"), action, || Action::OpenLink(CANVAS.into()));
+                });
             });
-            if let Some(path) = &self.companion_path {
-                ui.add(
-                    egui::Label::new(RichText::new(path.display().to_string()).color(MUTED))
-                        .selectable(true),
-                );
-            }
-        });
-        card(ui, Color32::WHITE, |ui| {
-            ui.label(display("Pair your HU Portflow tab", 21.0));
-            muted(
-                ui,
-                "Start pairing to copy an address and open HU Canvas. Complete HU sign-in. In the Portflow tab, open the HavenGolf browser companion, paste the address, and select Pair this tab.",
-            );
-            muted(
-                ui,
-                "If your default browser is Firefox or Safari, open the HU Portflow page in the Chromium browser where you installed the companion.",
-            );
-            trigger(ui.button("Open HU Portflow"), action, || {
-                Action::OpenLink(CANVAS.into())
-            });
-        });
     }
 
     fn connect_prompt(&self, ui: &mut Ui, action: &mut Option<Action>) {
         card(ui, SOFT, |ui| {
-            ui.label(display("Connect HU Canvas", 23.0));
-            muted(
-                ui,
-                "Pair your signed-in HU Portflow tab with HavenGolf to load this view.",
-            );
-            trigger(primary(ui, "Open connection setup"), action, || {
-                Action::Page(Page::Connect)
+            ui.label(editorial("Sign in with HU", 34.0));
+            muted(ui, "Connect to load your courses and collections.");
+            trigger(primary(ui, "Open sign-in window  ↗"), action, || {
+                Action::ManagedSignIn
             });
         });
     }
@@ -430,73 +465,82 @@ impl App {
     }
 }
 
-fn section(ui: &mut Ui, value: &str) {
-    ui.label(display(value, 23.0));
+fn split(ui: &mut Ui, left_fraction: f32, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    if ui.available_width() >= 670.0 {
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width() - ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(
+                egui::vec2(width * left_fraction, 0.0),
+                Layout::top_down(Align::Min),
+                left,
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(width * (1.0 - left_fraction), 0.0),
+                Layout::top_down(Align::Min),
+                right,
+            );
+        });
+    } else {
+        left(ui);
+        ui.add_space(14.0);
+        right(ui);
+    }
 }
 
-fn data_row(
+fn local_date(value: &str) -> String {
+    DateTime::parse_from_rfc3339(value)
+        .map(|date| {
+            date.with_timezone(&Local)
+                .format("%a %d %b · %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| value.to_owned())
+}
+
+fn panel_head(ui: &mut Ui, text: &str, page: Page, action: &mut Option<Action>) {
+    ui.horizontal(|ui| {
+        ui.label(editorial(text, 34.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            trigger(
+                ui.add(egui::Button::new("View all  →").frame(false)),
+                action,
+                || Action::Page(page),
+            );
+        });
+    });
+}
+
+fn panel_empty(ui: &mut Ui, text: &str) {
+    ui.add_space(7.0);
+    muted(ui, text);
+    ui.add_space(16.0);
+}
+
+fn dashboard_row(
     ui: &mut Ui,
     title: &str,
     detail: &str,
-    url: Option<String>,
     action: &mut Option<Action>,
+    next: impl FnOnce() -> Option<Action>,
 ) {
-    card(ui, Color32::WHITE, |ui| {
-        ui.horizontal(|ui| {
-            if let Some(url) = url {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(95.0, 34.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        trigger(ui.button("Open  ↗"), action, || Action::OpenLink(url));
-                    },
-                );
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 52.0).max(0.0));
+            ui.label(display(title, 16.0));
+            if !detail.is_empty() {
+                muted(ui, detail);
             }
-            ui.vertical(|ui| {
-                ui.label(display(title, 17.0));
-                if !detail.is_empty() {
-                    muted(ui, detail);
-                }
-            });
         });
-    });
-}
-
-fn hero(ui: &mut Ui, heading: &str, subheading: &str, content: impl FnOnce(&mut Ui)) {
-    let background = ui.painter().add(egui::Shape::Noop);
-    let rings = ui.painter().add(egui::Shape::Noop);
-    let response = Frame::new()
-        .inner_margin(Margin::symmetric(25, 22))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(145.0);
-            // Give the title room to wrap around the background motif on small windows.
-            ui.vertical(|ui| {
-                ui.set_max_width(ui.available_width() * 0.82);
-                ui.label(display(heading, 37.0).color(Color32::WHITE));
-                ui.label(
-                    RichText::new(subheading)
-                        .color(Color32::from_rgb(207, 220, 255))
-                        .size(16.0),
+        if let Some(next) = next() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                trigger(
+                    ui.add(egui::Button::new("→").frame(false))
+                        .on_hover_text(title),
+                    action,
+                    || next,
                 );
-                ui.add_space(12.0);
-                content(ui);
             });
-        });
-    let rect = response.response.rect;
-    let base = Color32::from_rgb(31, 45, 99);
-    let center = egui::pos2(rect.right() - 90.0, rect.center().y);
-    let ornaments = (0..5).map(|index| {
-        let scale = index as f32 * 23.0;
-        egui::Shape::circle_stroke(
-            center,
-            23.0 + scale,
-            Stroke::new(1.0_f32, Color32::from_rgb(72, 92, 161)),
-        )
+        }
     });
-    ui.painter()
-        .set(background, egui::Shape::rect_filled(rect, 14.0, base));
-    ui.painter()
-        .with_clip_rect(rect.shrink(8.0))
-        .set(rings, egui::Shape::Vec(ornaments.collect()));
 }
