@@ -191,11 +191,38 @@ impl Session {
         Ok(json!({"signed_id": signed_id, "file_name": upload.filename, "type": mime}))
     }
 
+    fn transfer_attachments(
+        &self,
+        client: &Client,
+        uploads: &[Upload],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<Value>, MediaError> {
+        if uploads.is_empty()
+            || uploads.len() > 50
+            || uploads.iter().map(|file| file.bytes.len()).sum::<usize>() > 50 * 1024 * 1024
+        {
+            return Err(MediaError::File);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(125);
+        let mut files = Vec::with_capacity(uploads.len());
+        for upload in uploads {
+            if std::time::Instant::now() >= deadline {
+                return Err(MediaError::File);
+            }
+            files.push(self.transfer_file(client, upload, cancelled)?);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(MediaError::File);
+        }
+        Ok(files)
+    }
+
     pub(in crate::live) fn upload(
         &self,
         portfolio: &str,
         collection: &str,
-        upload: Upload,
+        title: &str,
+        uploads: Vec<Upload>,
         goals: &[u64],
         cancelled: &AtomicBool,
     ) -> Result<(), MediaError> {
@@ -206,18 +233,18 @@ impl Session {
             .parse::<u64>()
             .map_err(|_| MediaError::Collection)?;
         let client = Self::client().map_err(|_| MediaError::File)?;
-        let file = self.transfer_file(&client, &upload, cancelled)?;
+        let files = self.transfer_attachments(&client, &uploads, cancelled)?;
         let path = format!("/api/v1/portfolios/{portfolio}/evidence");
         let evidence = self.post_json(
             &client,
             &path,
             json!({
-                "name": upload.title,
+                "name": title,
                 "version_type": "file",
                 "collection_ids": [collection],
                 "goal_ids": goals,
                 "activity_ids": [],
-                "files": [file]
+                "files": files
             }),
             true,
         )?;
@@ -236,7 +263,7 @@ impl Session {
         &self,
         portfolio: &str,
         evidence: &str,
-        file: Option<Upload>,
+        uploads: Vec<Upload>,
         goals: Option<Vec<u64>>,
         cancelled: &AtomicBool,
     ) -> Result<(), MediaError> {
@@ -246,13 +273,13 @@ impl Session {
         let client = Self::client().map_err(|_| MediaError::File)?;
         let base = format!("/api/v1/portfolios/{portfolio}/evidence/{evidence}");
         let mut version_saved = false;
-        if let Some(upload) = file {
-            let file = self.transfer_file(&client, &upload, cancelled)?;
+        if !uploads.is_empty() {
+            let files = self.transfer_attachments(&client, &uploads, cancelled)?;
             self.post_json(
                 &client,
                 &format!("{base}/versions"),
                 json!({
-                    "version_type": "file", "files": [file], "existing_files": []
+                    "version_type": "file", "files": files, "existing_files": []
                 }),
                 true,
             )?;
@@ -346,6 +373,7 @@ impl Session {
         &self,
         portfolio: &str,
         evidence: &str,
+        attachment: usize,
     ) -> Result<Capture, MediaError> {
         if !identifier(portfolio) || !identifier(evidence) {
             return Err(MediaError::Preview);
@@ -357,143 +385,171 @@ impl Session {
                 &client,
                 self.origin.join(&path).map_err(|_| MediaError::Preview)?,
             )
-            .map_err(preview_error)?;
+            .map_err(|error| match error {
+                EvidenceError::Session => MediaError::Session,
+                _ => MediaError::Preview,
+            })?;
         let version = version.get("data").unwrap_or(&version);
         let files = version
             .get("files")
             .and_then(Value::as_array)
             .ok_or(MediaError::Preview)?;
-        if let Some(text) = files.iter().find_map(|file| {
-            file.pointer("/freeText/freeText")
-                .or(file.pointer("/free_text/free_text"))
+        let attachments: Vec<String> = files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                file.get("display_name")
+                    .or(file.get("displayName"))
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| {
+                        file.pointer("/file/file_name")
+                            .or(file.pointer("/file/fileName"))
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        if file.get("free_text").or(file.get("freeText")).is_some() {
+                            "Document".into()
+                        } else {
+                            format!("Attachment {}", index + 1)
+                        }
+                    })
+            })
+            .collect();
+        let mut capture = Capture {
+            attachments,
+            ..Capture::default()
+        };
+        if let Some(file) = files.get(attachment) {
+            if let Some(html) = file
+                .pointer("/free_text/free_text")
+                .or(file.pointer("/freeText/freeText"))
                 .and_then(Value::as_str)
-        }) {
-            return Ok(Capture {
-                text: text.chars().take(20000).collect(),
-                image: None,
-                document: None,
-            });
-        }
-        for file in files.iter().take(8) {
-            let Some(id) = file.get("id").and_then(lookup_id) else {
-                continue;
-            };
-            let path =
-                format!("/api/v1/portfolios/{portfolio}/evidence-version-files/{id}/preview-url");
-            let (preview, _) = self
-                .get(
-                    &client,
-                    self.origin.join(&path).map_err(|_| MediaError::Preview)?,
-                )
-                .map_err(preview_error)?;
-            let preview = preview.get("data").unwrap_or(&preview);
-            let name = ["/file/file_name", "/file/fileName"]
-                .iter()
-                .find_map(|path| file.pointer(path)?.as_str())
-                .unwrap_or_default();
-            let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            let spreadsheet =
-                matches!(extension.as_str(), "xls" | "xlsx" | "xlsm" | "xlsb" | "ods");
-            let mut keys = [
-                "preview_url",
-                "previewUrl",
-                "object_url",
-                "objectUrl",
-                "download_url",
-                "downloadUrl",
-            ];
-            if spreadsheet {
-                keys.rotate_right(2);
-            }
-            let storage = storage_client().map_err(|_| MediaError::Preview)?;
-            for url in keys
-                .into_iter()
-                .filter_map(|key| preview.get(key)?.as_str())
-                .filter_map(storage_url)
             {
-                let Some(bytes) = storage
-                    .get(url)
-                    .send()
-                    .ok()
-                    .and_then(|response| read_body(response, 24 * 1024 * 1024))
-                else {
-                    continue;
+                capture.text = html.chars().take(240_000).collect();
+                capture.html = true;
+                return Ok(capture);
+            }
+            'preview: {
+                let Some(id) = file.get("id").and_then(lookup_id) else {
+                    break 'preview;
                 };
-                if bytes.starts_with(b"%PDF-") {
-                    let pages = hayro::hayro_syntax::Pdf::new(bytes.clone())
+                let path = format!(
+                    "/api/v1/portfolios/{portfolio}/evidence-version-files/{id}/preview-url"
+                );
+                let (preview, _) = self
+                    .get(
+                        &client,
+                        self.origin.join(&path).map_err(|_| MediaError::Preview)?,
+                    )
+                    .or_else(|error| match error {
+                        EvidenceError::Session => Err(MediaError::Session),
+                        _ => Ok((Value::Null, None)),
+                    })?;
+                let preview = preview.get("data").unwrap_or(&preview);
+                let name = ["/file/file_name", "/file/fileName"]
+                    .iter()
+                    .find_map(|path| file.pointer(path)?.as_str())
+                    .unwrap_or_default();
+                let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                let spreadsheet =
+                    matches!(extension.as_str(), "xls" | "xlsx" | "xlsm" | "xlsb" | "ods");
+                let mut keys = [
+                    "preview_url",
+                    "previewUrl",
+                    "object_url",
+                    "objectUrl",
+                    "download_url",
+                    "downloadUrl",
+                ];
+                if spreadsheet || matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+                    keys.rotate_right(2);
+                }
+                let storage = storage_client().map_err(|_| MediaError::Preview)?;
+                for url in keys
+                    .into_iter()
+                    .filter_map(|key| preview.get(key)?.as_str())
+                    .filter_map(storage_url)
+                {
+                    let Some(bytes) = storage
+                        .get(url)
+                        .send()
                         .ok()
-                        .map_or(0, |pdf| pdf.pages().len());
-                    if pages == 0 {
+                        .and_then(|response| read_body(response, 24 * 1024 * 1024))
+                    else {
+                        continue;
+                    };
+                    if bytes.starts_with(b"%PDF-") {
+                        let pages = hayro::hayro_syntax::Pdf::new(bytes.clone())
+                            .ok()
+                            .map_or(0, |pdf| pdf.pages().len());
+                        if pages == 0 {
+                            continue;
+                        }
+                        let one_slide =
+                            matches!(extension.as_str(), "ppt" | "pptx" | "pptm" | "odp");
+                        if let Some(image) = crate::live::PreviewDocument::render_page(&bytes, 0) {
+                            return Ok(Capture {
+                                raster: Some(image),
+                                document: (!one_slide && pages > 1).then(|| {
+                                    crate::live::PreviewDocument::Pdf {
+                                        bytes: bytes.into(),
+                                        pages,
+                                    }
+                                }),
+                                ..capture
+                            });
+                        }
                         continue;
                     }
-                    let one_slide = matches!(extension.as_str(), "ppt" | "pptx" | "pptm" | "odp");
-                    if let Some(image) = crate::live::PreviewDocument::render_page(&bytes, 0) {
+                    if let Some(image) = decode_image(&bytes) {
                         return Ok(Capture {
-                            text: String::new(),
-                            image: Some(image),
-                            document: (!one_slide && pages > 1).then(|| {
-                                crate::live::PreviewDocument::Pdf {
-                                    bytes: bytes.into(),
-                                    pages,
-                                }
-                            }),
+                            raster: Some(image),
+                            ..capture
                         });
                     }
-                    continue;
-                }
-                if let Some(image) = render_image(&bytes) {
-                    return Ok(Capture {
-                        text: String::new(),
-                        image: Some(image),
-                        document: None,
-                    });
-                }
-                if spreadsheet && let Some(sheets) = spreadsheet_preview(&bytes) {
-                    return Ok(Capture {
-                        text: String::new(),
-                        image: None,
-                        document: Some(crate::live::PreviewDocument::Sheets(sheets)),
-                    });
-                }
-                if matches!(extension.as_str(), "pptx" | "pptm")
-                    && let Some(slide) = powerpoint_preview(&bytes)
-                {
-                    return Ok(Capture {
-                        text: String::new(),
-                        image: None,
-                        document: Some(crate::live::PreviewDocument::Slide(slide)),
-                    });
-                }
-                let text = office_text(&bytes, &extension).or_else(|| {
-                    if matches!(extension.as_str(), "txt" | "md" | "csv") {
-                        std::str::from_utf8(&bytes)
-                            .ok()
-                            .map(|text| text.chars().take(120_000).collect())
-                    } else {
-                        None
+                    if spreadsheet && let Some(sheets) = spreadsheet_preview(&bytes) {
+                        return Ok(Capture {
+                            document: Some(crate::live::PreviewDocument::Sheets(sheets)),
+                            ..capture
+                        });
                     }
-                });
-                if let Some(text) = text {
-                    return Ok(Capture {
-                        text,
-                        image: None,
-                        document: None,
+                    if matches!(extension.as_str(), "pptx" | "pptm")
+                        && let Some(slide) = powerpoint_preview(&bytes)
+                    {
+                        return Ok(Capture {
+                            document: Some(crate::live::PreviewDocument::Slide(slide)),
+                            ..capture
+                        });
+                    }
+                    let text = office_text(&bytes, &extension).or_else(|| {
+                        if matches!(extension.as_str(), "txt" | "md" | "csv") {
+                            std::str::from_utf8(&bytes)
+                                .ok()
+                                .map(|text| text.chars().take(120_000).collect())
+                        } else {
+                            None
+                        }
                     });
+                    if let Some(text) = text {
+                        return Ok(Capture { text, ..capture });
+                    }
                 }
             }
         }
-        Err(MediaError::Preview)
-    }
-}
-
-fn preview_error(error: EvidenceError) -> MediaError {
-    match error {
-        EvidenceError::Session => MediaError::Session,
-        _ => MediaError::Preview,
+        Ok(capture)
     }
 }
 
 fn render_image(bytes: &[u8]) -> Option<String> {
+    let image = image::DynamicImage::ImageRgba8(decode_image(bytes)?)
+        .thumbnail(1000, 900)
+        .into_rgb8();
+    encode_preview(&image)
+}
+
+fn decode_image(bytes: &[u8]) -> Option<image::RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -502,11 +558,17 @@ fn render_image(bytes: &[u8]) -> Option<String> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let scaled = reader.decode().ok()?.thumbnail(1000, 900).into_rgb8();
-    encode_preview(&scaled)
+    let image = reader.decode().ok()?;
+    Some(if image.width().max(image.height()) > 2600 {
+        image
+            .resize(2600, 2600, image::imageops::FilterType::Lanczos3)
+            .into_rgba8()
+    } else {
+        image.into_rgba8()
+    })
 }
 
-pub(in crate::live) fn render_pdf(bytes: &[u8], page_index: usize) -> Option<String> {
+pub(in crate::live) fn render_pdf(bytes: &[u8], page_index: usize) -> Option<image::RgbaImage> {
     use hayro::{
         PixmapSettings, RenderCache, RenderSettings, hayro_interpret::InterpreterSettings,
         hayro_syntax::Pdf, vello_cpu::color::palette::css::WHITE,
@@ -517,7 +579,7 @@ pub(in crate::live) fn render_pdf(bytes: &[u8], page_index: usize) -> Option<Str
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return None;
     }
-    let scale = (1000.0 / width).min(940.0 / height);
+    let scale = (2400.0 / width).min(2400.0 / height);
     if width * scale < 1.0 || height * scale < 1.0 {
         return None;
     }
@@ -532,12 +594,11 @@ pub(in crate::live) fn render_pdf(bytes: &[u8], page_index: usize) -> Option<Str
             bg_color: WHITE,
         },
     );
-    let rgba = image::RgbaImage::from_raw(
+    image::RgbaImage::from_raw(
         bitmap.width().into(),
         bitmap.height().into(),
         bitmap.data_as_u8_slice().to_vec(),
-    )?;
-    encode_preview(&image::DynamicImage::ImageRgba8(rgba).into_rgb8())
+    )
 }
 
 fn encode_preview(image: &image::RgbImage) -> Option<String> {

@@ -24,9 +24,9 @@ Use this option if Brave or Chromium is unavailable or you prefer to reuse your 
 
 Canvas launches Portflow. Once Portflow accepts a direct HTTPS request, HavenGolf can keep loading evidence with the Portflow credential held in memory. Requests are limited to Portflow’s two production hosts. Browser cookies and HU credentials stay in the browser. Closing HavenGolf or selecting **Disconnect** clears the session. If Portflow expires the credential, sign in again.
 
-To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title, destination, and any goals. Use **Edit** beside an evidence item to upload a new Portflow version or change its linked goals. Earlier versions stay in Portflow.
+Select a collection from the top bar. Choose **Upload evidence**, add one or more files, then confirm the title, destination, and any goals. Each file can be up to 10 MiB, with up to 50 MiB total per upload. Use **Edit** to attach files to a new Portflow version or change its linked goals. Earlier versions stay in Portflow.
 
-**Preview** supports PDF page navigation, Excel worksheets, Word documents, and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. Without that conversion, HavenGolf can show DOCX text and basic first-slide layout for PPTX files.
+Use **Preview** to switch between an evidence item’s attachments. Read formatted free-text documents, zoom into images and PDF pages, browse Excel worksheets, and preview Word documents and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. HavenGolf can also show DOCX text and basic first-slide layout for PPTX files.
 
 Choose your preferred landing collection in **Settings → General → Primary collection**.
 

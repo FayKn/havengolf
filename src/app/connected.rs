@@ -82,118 +82,88 @@ impl App {
         split(ui, 0.52, |ui| introduction(ui, action), visual);
     }
 
+    pub(super) fn collection_dropdown(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        use egui_phosphor::regular::FOLDER;
+        let entries = self.live.portfolio.collection_records();
+        let name = entries
+            .iter()
+            .find(|entry| Some(&entry.id) == self.selected_collection.as_ref())
+            .or_else(|| entries.first())
+            .map_or("Collections", |entry| entry.title.as_str());
+        egui::ComboBox::from_id_salt("portfolio collection")
+            .width((ui.available_width() * 0.30).clamp(120.0, 245.0))
+            .selected_text(format!("{FOLDER}  {name}"))
+            .truncate()
+            .show_ui(ui, |ui| {
+                for entry in entries {
+                    trigger(
+                        ui.selectable_label(
+                            Some(&entry.id) == self.selected_collection.as_ref(),
+                            &entry.title,
+                        ),
+                        action,
+                        || Action::SelectCollection(entry.id.clone()),
+                    );
+                }
+            });
+    }
+
     pub(super) fn portflow(&self, ui: &mut Ui, action: &mut Option<Action>) {
         if !self.live.connected() {
             self.sign_in_cover(ui, action);
             return;
         }
-        header(
-            ui,
-            "Portfolio",
-            "Browse and manage evidence in your Portflow collections.",
-        );
         let portfolio = &self.live.portfolio;
-        if let Some(name) = &portfolio.profile
-            && !name.is_empty()
-        {
-            muted(ui, format!("Signed in as {name}"));
-        }
         let entries = portfolio.collection_records();
-        let entries = entries
-            .into_iter()
-            .filter(|collection| {
-                self.matches(&[&collection.title])
-                    || portfolio
-                        .evidence
-                        .get(&collection.id)
-                        .is_some_and(|entries| {
-                            entries
-                                .entries
-                                .iter()
-                                .any(|entry| self.matches(&[&entry.title, &entry.format]))
-                        })
-            })
-            .collect::<Vec<_>>();
-
-        let Some(first) = entries.first() else {
+        let Some(selected) = entries
+            .iter()
+            .find(|entry| Some(&entry.id) == self.selected_collection.as_ref())
+            .or_else(|| entries.first())
+            .copied()
+        else {
             empty(
                 ui,
-                self.empty_result(if portfolio.loaded_collections {
+                if portfolio.loaded_collections {
                     "Portflow returned no collections."
                 } else {
-                    "Open Portfolio in the paired browser tab to load your collections."
-                }),
+                    "Loading Portflow collections…"
+                },
             );
             return;
         };
-        let selected = entries
-            .iter()
-            .find(|collection| Some(&collection.id) == self.selected_collection.as_ref())
-            .copied()
-            .unwrap_or(first);
-        let collection_list = |ui: &mut Ui, current_action: &mut Option<Action>| {
-            card(ui, SURFACE, |ui| {
-                ui.label(editorial("Collections", 31.0));
-                for collection in &entries {
-                    let is_selected = collection.id == selected.id;
-                    let response = ui.add(
-                        egui::Button::new(&collection.title)
-                            .fill(if is_selected { SOFT } else { SURFACE })
-                            .stroke(Stroke::NONE)
-                            .min_size(egui::vec2(ui.available_width(), 32.0))
-                            .corner_radius(6)
-                            .truncate(),
-                    );
-                    trigger(
-                        response.on_hover_text(&collection.title),
-                        current_action,
-                        || Action::SelectCollection(collection.id.clone()),
-                    );
-                }
-            });
-        };
         let details = |ui: &mut Ui, current_action: &mut Option<Action>| {
             card(ui, SURFACE, |ui| {
-                ui.label(editorial(&selected.title, 38.0));
+                use egui_phosphor::regular::{
+                    ARROW_CLOCKWISE, EYE, FILE, PENCIL_SIMPLE, UPLOAD_SIMPLE,
+                };
                 let evidence = portfolio.evidence.get(&selected.id);
-                trigger(
-                    ui.add_enabled(
-                        !self.live.media_busy() && self.live.media_available(),
-                        egui::Button::new("Upload file evidence"),
-                    ),
-                    current_action,
-                    || Action::PickUpload(selected.id.clone()),
-                );
-                if self.live.media_busy() && self.preview.is_none() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(editorial(&selected.title, 38.0));
+                    trigger(
+                        ui.add_enabled(
+                            !self.live.media_busy() && self.live.media_available(),
+                            egui::Button::new(format!("{UPLOAD_SIMPLE}  Upload evidence"))
+                                .fill(LIME),
+                        ),
+                        current_action,
+                        || Action::PickUpload(selected.id.clone()),
+                    );
+                    trigger(
+                        ui.add_enabled(
+                            !self.live.media_busy() && !self.live.loading_evidence(&selected.id),
+                            egui::Button::new(format!("{ARROW_CLOCKWISE}  Refresh")),
+                        ),
+                        current_action,
+                        || Action::LoadEvidence(selected.id.clone()),
+                    );
+                });
+                if self.live.media_busy() && self.preview.is_none()
+                    || self.live.loading_evidence(&selected.id)
+                {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         muted(ui, "Working in Portflow…");
                     });
-                }
-
-                if self.live.loading_evidence(&selected.id) {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        muted(ui, "Loading evidence from Portflow…");
-                    });
-                } else {
-                    let label = if evidence.is_some() {
-                        "Refresh evidence"
-                    } else if self
-                        .live
-                        .failed_evidence
-                        .as_ref()
-                        .is_some_and(|(id, _)| id == &selected.id)
-                    {
-                        "Retry evidence"
-                    } else {
-                        "Load evidence"
-                    };
-                    trigger(
-                        ui.add_enabled(!self.live.media_busy(), egui::Button::new(label)),
-                        current_action,
-                        || Action::LoadEvidence(selected.id.clone()),
-                    );
                 }
                 if let Some((id, reason)) = &self.live.failed_evidence
                     && id == &selected.id
@@ -209,21 +179,35 @@ impl App {
                         muted(ui, format!("{} evidence items", list.entries.len()));
                     }
                     let collection_matches = self.matches(&[&selected.title]);
-                    for item in list.entries.iter().filter(|item| {
-                        collection_matches || self.matches(&[&item.title, &item.format])
-                    }) {
+                    let results: Vec<_> = list
+                        .entries
+                        .iter()
+                        .filter(|item| {
+                            collection_matches || self.matches(&[&item.title, &item.format])
+                        })
+                        .collect();
+                    if results.is_empty() && !list.entries.is_empty() {
+                        muted(ui, "No evidence matches your filter.");
+                    }
+                    for item in results {
                         ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(display(&item.title, 16.0));
-                                if !item.format.is_empty() {
-                                    muted(ui, &item.format);
-                                }
-                            });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(FILE).size(20.0).color(MUTED));
+                            ui.allocate_ui_with_layout(
+                                egui::vec2((ui.available_width() - 194.0).max(85.0), 42.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.add(egui::Label::new(display(&item.title, 16.0)).truncate())
+                                        .on_hover_text(&item.title);
+                                    if !item.format.is_empty() {
+                                        muted(ui, &item.format);
+                                    }
+                                },
+                            );
                             trigger(
                                 ui.add_enabled(
                                     !self.live.media_busy() && self.live.media_available(),
-                                    egui::Button::new("Preview"),
+                                    egui::Button::new(format!("{EYE}  Preview")),
                                 ),
                                 current_action,
                                 || Action::PreviewEvidence(selected.id.clone(), item.id.clone()),
@@ -231,7 +215,7 @@ impl App {
                             trigger(
                                 ui.add_enabled(
                                     self.live.can_edit_evidence() && !self.live.media_busy(),
-                                    egui::Button::new("Edit"),
+                                    egui::Button::new(format!("{PENCIL_SIMPLE}  Edit")),
                                 ),
                                 current_action,
                                 || Action::EditEvidence(selected.id.clone(), item.id.clone()),
@@ -242,24 +226,7 @@ impl App {
             });
         };
 
-        if ui.available_width() >= 650.0 {
-            ui.horizontal_top(|ui| {
-                let width = ui.available_width();
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width * 0.32, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| collection_list(ui, action),
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2((width * 0.68 - ui.spacing().item_spacing.x).max(0.0), 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| details(ui, action),
-                );
-            });
-        } else {
-            collection_list(ui, action);
-            details(ui, action);
-        }
+        details(ui, action);
     }
 
     pub(super) fn connection(&self, ui: &mut Ui, action: &mut Option<Action>) {
@@ -370,14 +337,6 @@ impl App {
             || fields
                 .iter()
                 .any(|field| field.to_lowercase().contains(&needle))
-    }
-
-    fn empty_result(&self, message: &'static str) -> &'static str {
-        if self.search.trim().is_empty() {
-            message
-        } else {
-            "No matches for this filter."
-        }
     }
 }
 

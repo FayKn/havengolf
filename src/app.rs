@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{export, live, model::*, update};
 
 mod connected;
+mod evidence_html;
 mod portfolio_tools;
 
 use portfolio_tools::{Preview, PrimaryCollection, UploadDialog};
@@ -192,6 +193,7 @@ impl App {
         fonts
             .families
             .insert(egui::FontFamily::Name("editorial".into()), headings);
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         ctx.set_fonts(fonts);
         ctx.set_style(style);
 
@@ -263,9 +265,15 @@ impl App {
                 self.open_evidence_editor(collection, evidence)?
             }
             Action::PreviewEvidence(collection, evidence) => {
-                let title = self.live.preview(collection, evidence)?;
+                let title = self.live.preview(collection.clone(), evidence.clone(), 0)?;
                 self.preview = Some(Preview {
                     title,
+                    collection,
+                    evidence,
+                    attachments: Vec::new(),
+                    attachment: 0,
+                    zoom: 1.0,
+                    html: None,
                     content: None,
                     document: None,
                     page: 0,
@@ -667,6 +675,9 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
+            if self.page == Page::Portflow && self.live.connected() {
+                self.collection_dropdown(ui, action);
+            }
             if self.page.searchable() {
                 let width = (ui.available_width() - 166.0).clamp(125.0, 380.0);
                 let search = ui.add(

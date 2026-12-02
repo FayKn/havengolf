@@ -42,6 +42,10 @@ pub struct Upload {
 }
 
 impl Upload {
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+
     pub fn from_path(path: &Path) -> Result<Self> {
         let filename = path
             .file_name()
@@ -112,12 +116,18 @@ impl MediaError {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Capture {
     pub text: String,
     pub image: Option<String>,
     #[serde(skip)]
     pub document: Option<PreviewDocument>,
+    #[serde(skip)]
+    pub raster: Option<image::RgbaImage>,
+    #[serde(skip)]
+    pub html: bool,
+    #[serde(skip)]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -158,7 +168,7 @@ pub struct SlideText {
 }
 
 impl PreviewDocument {
-    pub fn render_page(bytes: &[u8], page: usize) -> Option<String> {
+    pub fn render_page(bytes: &[u8], page: usize) -> Option<image::RgbaImage> {
         std::panic::catch_unwind(|| super::native::render_pdf(bytes, page))
             .ok()
             .flatten()
@@ -206,7 +216,7 @@ impl Connection {
         &mut self,
         collection: String,
         evidence: String,
-        file: Option<Upload>,
+        files: Vec<Upload>,
         goals: Option<Vec<u64>>,
     ) -> Result<()> {
         self.ensure_media(&collection)?;
@@ -230,7 +240,7 @@ impl Connection {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let request_id = id.clone();
         bridge.run_native(move |cancelled| {
-            match session.update_evidence(&portfolio, &evidence, file, goals, cancelled) {
+            match session.update_evidence(&portfolio, &evidence, files, goals, cancelled) {
                 Ok(()) => super::Event::EvidenceEdited { request_id },
                 Err(reason) => super::Event::PortflowMediaError { request_id, reason },
             }
@@ -247,7 +257,14 @@ impl Connection {
         self.media.is_some()
     }
 
-    pub fn upload(&mut self, collection: String, upload: Upload, goals: Vec<u64>) -> Result<()> {
+    pub fn upload(
+        &mut self,
+        collection: String,
+        title: String,
+        mut files: Vec<Upload>,
+        goals: Vec<u64>,
+    ) -> Result<()> {
+        ensure!(!files.is_empty(), "Choose at least one attachment");
         self.ensure_media(&collection)?;
         let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let collection_title = self.collection_title(&collection)?.to_owned();
@@ -261,7 +278,7 @@ impl Connection {
             let target = collection.clone();
             let id = request_id.clone();
             bridge.run_native(move |cancelled| {
-                match session.upload(&portfolio, &target, upload, &goals, cancelled) {
+                match session.upload(&portfolio, &target, &title, files, &goals, cancelled) {
                     Ok(()) => super::Event::PortflowUploaded { request_id: id },
                     Err(reason) => super::Event::PortflowMediaError {
                         request_id: id,
@@ -277,6 +294,11 @@ impl Connection {
             });
             return Ok(());
         }
+        ensure!(
+            files.len() == 1 && goals.is_empty(),
+            "Sign in directly to Portflow to upload multiple files or link goals"
+        );
+        let upload = files.pop().unwrap();
         {
             let mut slot = bridge
                 .upload
@@ -289,7 +311,7 @@ impl Connection {
             collection_id: collection.clone(),
             collection_title,
             filename: upload.filename,
-            title: upload.title,
+            title,
         };
         if let Err(error) = bridge.queue(command) {
             bridge.clear_upload();
@@ -304,7 +326,12 @@ impl Connection {
         Ok(())
     }
 
-    pub fn preview(&mut self, collection: String, evidence: String) -> Result<String> {
+    pub fn preview(
+        &mut self,
+        collection: String,
+        evidence: String,
+        attachment: usize,
+    ) -> Result<String> {
         self.ensure_media(&collection)?;
         let collection_title = self.collection_title(&collection)?.to_owned();
         let title = self
@@ -324,15 +351,17 @@ impl Connection {
                 .clone()
                 .context("Open your Portflow portfolio first")?;
             let id = request_id.clone();
-            bridge.run_native(move |_| match session.preview(&portfolio, &evidence) {
-                Ok(capture) => super::Event::PortflowPreview {
-                    request_id: id,
-                    capture,
-                },
-                Err(reason) => super::Event::PortflowMediaError {
-                    request_id: id,
-                    reason,
-                },
+            bridge.run_native(move |_| {
+                match session.preview(&portfolio, &evidence, attachment) {
+                    Ok(capture) => super::Event::PortflowPreview {
+                        request_id: id,
+                        capture,
+                    },
+                    Err(reason) => super::Event::PortflowMediaError {
+                        request_id: id,
+                        reason,
+                    },
+                }
             })?;
             self.media = Some(MediaOperation {
                 id: request_id,
