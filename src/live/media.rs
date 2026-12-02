@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Connection, EvidenceRequest};
 
-pub(super) const PROTOCOL: u32 = 4;
+pub(super) const PROTOCOL: u32 = 5;
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -194,7 +194,10 @@ impl Connection {
     }
 
     fn ensure_media(&self, collection: &str) -> Result<()> {
-        ensure!(self.connected(), "Connect to Portflow first");
+        ensure!(
+            self.browser_media_available(),
+            "Open and pair a Portflow browser tab to preview or upload files"
+        );
         ensure!(
             !self.media_busy(),
             "Wait for the current Portflow operation"

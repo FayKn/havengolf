@@ -6,11 +6,11 @@ A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow c
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. HavenGolf uses that tab’s session and opens **Portfolio**.
+3. Complete the institution’s normal sign-in. When HavenGolf says you can close the sign-in tab, you can quit the browser and continue browsing collections and loading evidence in the desktop app.
 
-Choose **Try windowless connection** in **Settings → Portflow connection** if your browser can restore the HU session after a restart. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio from memory.
+Uploads and rendered file previews still use the paired Portflow tab. Keep it open for those actions, or reconnect it when needed. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio session from memory.
 
-Upgrading to 0.0.9 starts the dedicated browser in a new profile so that an older running companion cannot take over sign-in. The first launch of the new profile may require HU sign-in. If pairing fails, **Copy connection diagnostics** in Portflow connection copies the latest attempt’s brief local status report. The report contains the app version, platform, and connection stages. It is shared only when you paste it.
+This version uses an updated companion in a new dedicated profile. The first launch may require HU sign-in. **Copy connection diagnostics** in Portflow connection copies the app version, platform, and connection stages. The report is shared only when you paste it.
 
 ### Connect through an existing browser
 
@@ -18,11 +18,11 @@ Use this option if Brave or Chromium is unavailable or you prefer to reuse your 
 
 1. In Brave, Chrome or Edge, open **Extensions**, turn on **Developer mode**, and choose **Load unpacked**. Select the bundled **HavenGolf Browser Companion** folder.
 2. In HavenGolf open **Settings → Portflow connection → Use an existing browser → Start pairing**. Switch to your signed-in [HU Portflow](https://canvas.hu.nl/accounts/1/external_tools/1134) tab.
-3. Open the HavenGolf companion on that tab, paste the address from the app and choose **Pair this tab**. If the companion was installed after the tab opened and the portfolio stays empty, choose **Refresh Portflow** in the companion.
+3. Open the updated HavenGolf companion on that tab, paste the address from the app and choose **Pair this tab**. Choose **Refresh Portflow** in the companion if the desktop has yet to confirm you can close the tab.
 
 ### Live access
 
-Canvas launches the HU Portflow session. HavenGolf loads collections and evidence from Portflow, including multiple evidence pages. Selecting a collection loads its evidence. If Portflow’s API response can’t be read, HavenGolf can show the evidence visible in the connected browser and labels that list partial. School credentials and request headers stay in the browser.
+Canvas launches Portflow. Once Portflow accepts a direct HTTPS request, HavenGolf can keep loading evidence with the Portflow credential held in memory. Requests are limited to Portflow’s two production hosts. Browser cookies and HU credentials stay in the browser. Closing HavenGolf or selecting **Disconnect** clears the session. If Portflow expires the credential, sign in again.
 
 To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title and destination. HavenGolf uses the selected collection’s file form in Portflow. Choose **Preview** to see an image or the first rendered view of a document, or read selectable text for text evidence. Use the Portflow site to browse an entire multi-page document.
 

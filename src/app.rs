@@ -434,9 +434,7 @@ impl eframe::App for App {
             self.manual_setup = true;
             self.message = Some((error, true));
         }
-        if self.live.managing_browser()
-            && (self.managed_started.is_some() || !self.live.can_show_browser())
-        {
+        if self.live.managing_browser() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         self.watch_media(ctx);

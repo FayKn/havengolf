@@ -1,6 +1,6 @@
 [package]
 name = "havengolf"
-version = "0.0.9-nightly.1"
+version = "0.0.10-nightly.1"
 edition = "2024"
 description = "A desktop workspace for learning portfolios"
 
@@ -19,6 +19,7 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 hmac = "0.12"
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

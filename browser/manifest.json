@@ -1,13 +1,16 @@
 {
   "manifest_version": 3,
   "name": "HavenGolf for Portflow",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "Connect the HU Portflow portfolio and evidence to HavenGolf.",
   "permissions": [
-    "storage"
+    "storage",
+    "webRequest"
   ],
   "host_permissions": [
     "https://canvas.hu.nl/*",
+    "https://portfolio.drieam.app/*",
+    "https://app.portflow.app/*",
     "http://127.0.0.1/*"
   ],
   "icons": {

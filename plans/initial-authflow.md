@@ -65,3 +65,7 @@ An app integration needs to retain Canvas sign-in and verify the target collecti
 The updated desktop starts the supported HU Canvas launch in the user’s browser. A Chromium companion pairs one launch tab with a temporary loopback address. It uses the Canvas tab’s session for GET requests to `/api/v1/users/self/profile`, `/api/v1/courses`, and `/api/v1/users/self/upcoming_events`. In the signed-in HU browser, all three returned `200` with the expected profile or list shape.
 
 In the same tab, the companion observes allowlisted Portflow GET responses inside the LTI frame. A desktop evidence read is served by that frame. It accepts a collection ID from the last successful catalog response and uses the same browser session and headers, which remain inside the frame. The desktop receives only selected display fields. The loopback pairing is per desktop session, and live results are held in memory.
+
+## Desktop requests after closing the tab
+
+The updated companion observes the Portflow authorization header on a successful current-user request from the paired Portflow frame. HavenGolf verifies that credential against the same production host before enabling direct evidence reads. The credential stays in memory and requests carry it only to that host. Media actions still use the Portflow frame while a tab is paired.

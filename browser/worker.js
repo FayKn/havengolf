@@ -4,6 +4,11 @@ const launch = "https://canvas.hu.nl/accounts/1/external_tools/1134";
 const portflowOrigins = new Set(["https://portfolio.drieam.app", "https://app.portflow.app"]);
 const launchPath = url => typeof url === "string" && url.split(/[?#]/)[0].replace(/\/$/, "") === launch;
 const previewLimit = 700000;
+const sessionRequests = new Map();
+const profileRequests = {
+  urls: [...portflowOrigins].map(origin => origin + "/api/v1/users/current*"),
+  types: ["xmlhttprequest"],
+};
 let previous = Promise.resolve();
 let channel;
 
@@ -143,6 +148,38 @@ async function post(pairing, data) {
   });
 }
 
+// Read the Portflow credential at the extension boundary. The page never publishes it.
+chrome.webRequest.onSendHeaders.addListener(event => {
+  const { origin, pathname } = new URL(event.url);
+  if (event.tabId < 0 || event.frameId === 0 || event.method !== "GET" || event.initiator !== origin ||
+      pathname !== "/api/v1/users/current") return;
+  const header = name => event.requestHeaders.find(header => header.name.toLowerCase() === name)?.value;
+  const authorization = header("authorization");
+  const csrf = header("x-csrf-token");
+  if (!authorization || authorization.length > 8192 || !/^Bearer [!-~]+$/.test(authorization) ||
+      (csrf?.length ?? 0) > 4096) return;
+  const pairing = chrome.storage.session.get("pairing").then(({ pairing }) => {
+    if (pairing?.tabId !== event.tabId) return null;
+    return { address: pairing.address, origin, authorization, csrf };
+  }).catch(() => null);
+  sessionRequests.set(event.requestId, pairing);
+}, profileRequests, ["requestHeaders", "extraHeaders"]);
+
+chrome.webRequest.onCompleted.addListener(async event => {
+  const started = sessionRequests.get(event.requestId);
+  sessionRequests.delete(event.requestId);
+  if (!started || event.statusCode !== 200) return;
+  const session = await started;
+  const { pairing } = await chrome.storage.session.get("pairing");
+  if (!session || pairing?.address !== session.address || pairing.tabId !== event.tabId) return;
+  const { origin, authorization, csrf } = session;
+  await post(pairing, { kind: "portflow_session", origin, authorization, csrf }).catch(() => {});
+}, profileRequests);
+
+for (const listener of [chrome.webRequest.onErrorOccurred, chrome.webRequest.onBeforeRedirect]) {
+  listener.addListener(({ requestId }) => sessionRequests.delete(requestId), profileRequests);
+}
+
 async function managedPair(sender) {
   const localKey = globalThis.havengolfManagedKey;
   if (!localKey || sender.frameId !== 0 || typeof sender.tab?.id !== "number") return {};
@@ -156,7 +193,7 @@ async function managedPair(sender) {
   const signature = Uint8Array.from(proof.match(/../g), byte => parseInt(byte, 16));
   if (!await crypto.subtle.verify("HMAC", key, signature, text.encode(address))) return {};
   const pairing = { address, tabId: sender.tab.id, managed: true, background: Boolean(globalThis.havengolfWindowless) };
-  const response = await post(pairing, { kind: "hello", protocol: 4, managed_browser: true });
+  const response = await post(pairing, { kind: "hello", protocol: 5, managed_browser: true });
   if (response.status === 426) return { message: "This browser companion is out of date. Restart sign-in from the current HavenGolf app." };
   if (response.status !== 204) return { message: "HavenGolf could not pair. Check Portflow connection in the app." };
   closeChannel();
@@ -184,18 +221,18 @@ async function handle(message, sender) {
         return { message: "Enter the pairing address from HavenGolf." };
       }
       const next = { address, tabId: tab.id };
-      const response = await post(next, { kind: "hello", protocol: 4 });
+      const response = await post(next, { kind: "hello", protocol: 5 });
       if (!response.ok) return { message: "Pairing expired. Start a new connection in HavenGolf." };
       closeChannel();
       await chrome.storage.session.set({ pairing: next });
       const replayed = await chrome.tabs.sendMessage(tab.id, { type: "portflow_replay" }).catch(() => undefined);
       return { message: replayed?.ready ?
-        "Portflow session shared with HavenGolf." :
+        "Portflow session shared with HavenGolf. Refresh Portflow to enable browsing after closing this tab." :
         "Paired. Choose Refresh Portflow if your portfolio doesn’t appear in HavenGolf." };
     }
     if (message.type === "refresh" && pairing?.tabId === tab.id) {
       try {
-        const response = await post(pairing, { kind: "hello", protocol: 4 });
+        const response = await post(pairing, { kind: "hello", protocol: 5 });
         if (!response.ok) throw new Error("Pairing expired");
       } catch {
         await chrome.storage.session.remove("pairing");
@@ -257,7 +294,7 @@ chrome.tabs.onRemoved.addListener(async tabId => {
   if (pairing?.tabId !== tabId) return;
   closeChannel();
   await chrome.storage.session.remove("pairing");
-  try { await post(pairing, { kind: "disconnect" }); } catch { /* desktop closed */ }
+  try { await post(pairing, { kind: "browser_tab_closed" }); } catch { /* desktop closed */ }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {

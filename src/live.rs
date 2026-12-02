@@ -4,6 +4,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -27,6 +28,7 @@ use uuid::Uuid;
 
 mod browser;
 mod media;
+mod native;
 
 pub use media::{Capture, MediaError, MediaResult, Upload};
 use media::{Command, MediaOperation, PROTOCOL, UploadSlot};
@@ -43,7 +45,7 @@ pub struct PortflowRecord {
     pub format: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
     LaunchPageOpened,
@@ -54,6 +56,22 @@ enum Event {
         managed_browser: bool,
     },
     Disconnect,
+    BrowserTabClosed,
+    PortflowSession {
+        origin: String,
+        authorization: String,
+        csrf: Option<String>,
+    },
+    #[serde(skip)]
+    NativeVerified {
+        attempt: Uuid,
+        result: std::result::Result<(), EvidenceError>,
+    },
+    #[serde(skip)]
+    NativeEvidence {
+        request: EvidenceRequest,
+        result: std::result::Result<EvidenceList, EvidenceError>,
+    },
     BrowserSignInRequired,
     PortflowProfile {
         name: String,
@@ -177,7 +195,7 @@ enum BrowserMode {
     Connecting(Instant),
     Background,
     EndingBackground(Instant),
-    BrowserTab,
+    BrowserTab { monitor_exit: bool },
 }
 
 struct BrowserSession {
@@ -212,6 +230,9 @@ pub struct Connection {
     media: Option<MediaOperation>,
     pub media_result: Option<MediaResult>,
     diagnostics: Vec<&'static str>,
+    browser_closed: bool,
+    native_session: Option<native::Session>,
+    native_probe: Option<(Uuid, native::Session)>,
 }
 
 impl Connection {
@@ -281,7 +302,7 @@ impl Connection {
             && self.managed.as_ref().is_none_or(|session| {
                 matches!(
                     session.mode,
-                    BrowserMode::Background | BrowserMode::BrowserTab
+                    BrowserMode::Background | BrowserMode::BrowserTab { .. }
                 )
             })
     }
@@ -291,11 +312,69 @@ impl Connection {
     }
 
     pub fn can_show_browser(&self) -> bool {
-        self.connected()
+        self.browser_media_available()
             && self
                 .managed
                 .as_ref()
-                .is_none_or(|session| matches!(session.mode, BrowserMode::BrowserTab))
+                .is_none_or(|session| matches!(session.mode, BrowserMode::BrowserTab { .. }))
+    }
+
+    pub fn browser_media_available(&self) -> bool {
+        self.connected() && !self.browser_closed
+    }
+
+    pub fn can_close_browser(&self) -> bool {
+        self.native_session.is_some() && self.can_show_browser()
+    }
+
+    pub fn browser_tab_is_closed(&self) -> bool {
+        self.browser_closed
+    }
+
+    fn browser_tab_closed(&mut self) {
+        if self.native_session.is_none() && self.native_probe.is_none() {
+            self.stop();
+            return;
+        }
+        self.browser_closed = true;
+        self.managed = None;
+        self.clear_requests();
+        if self.media_busy() {
+            self.clear_media();
+            self.media_result = Some(MediaResult::Failed(MediaError::Session));
+        }
+        self.record_connection_step("Portflow tab closed");
+    }
+
+    fn verify_native(&mut self, origin: &str, authorization: &str, csrf: Option<&str>) {
+        let Some(session) = native::Session::new(origin, authorization, csrf) else {
+            return;
+        };
+        if self
+            .native_session
+            .as_ref()
+            .is_some_and(|active| active.same_credentials(&session))
+            || self
+                .native_probe
+                .as_ref()
+                .is_some_and(|(_, active)| active.same_credentials(&session))
+        {
+            return;
+        }
+        let Some(bridge) = &self.bridge else {
+            return;
+        };
+        let attempt = Uuid::new_v4();
+        let pending = session.clone();
+        if bridge
+            .run_native(move |_| Event::NativeVerified {
+                attempt,
+                result: session.verify(),
+            })
+            .is_ok()
+        {
+            self.native_probe = Some((attempt, pending));
+        }
     }
 
     pub fn handoff_in_progress(&self) -> bool {
@@ -325,7 +404,9 @@ impl Connection {
                         session.mode = BrowserMode::Closing(Instant::now());
                     }
                 } else {
-                    session.mode = BrowserMode::BrowserTab;
+                    session.mode = BrowserMode::BrowserTab {
+                        monitor_exit: !exited,
+                    };
                 }
             }
             BrowserMode::Closing(_) if exited => {
@@ -339,6 +420,8 @@ impl Connection {
                 session.child = child;
                 session.mode = BrowserMode::Connecting(Instant::now());
                 self.portfolio = Portfolio::default();
+                self.native_session = None;
+                self.native_probe = None;
                 self.paired = false;
                 self.bridge = Some(bridge);
                 self.record_connection_step("Windowless browser process launched");
@@ -360,7 +443,10 @@ impl Connection {
                     "HU requires verification in a browser window. Pair an existing Portflow tab or use Open sign-in window."
                 );
             }
-            BrowserMode::Connecting(_) | BrowserMode::Background if exited => {
+            BrowserMode::BrowserTab { monitor_exit: true } | BrowserMode::Background if exited => {
+                self.browser_tab_closed();
+            }
+            BrowserMode::Connecting(_) if exited => {
                 anyhow::bail!("The windowless browser closed. Connect using a browser tab.");
             }
             _ => {}
@@ -386,11 +472,23 @@ impl Connection {
             "Select a collection from the connected Portflow portfolio"
         );
         let request_id = Uuid::new_v4().simple().to_string();
-        bridge.queue(Command::Read(EvidenceRequest {
+        let request = EvidenceRequest {
             portfolio_id,
             collection_id: id.clone(),
             request_id: request_id.clone(),
-        }))?;
+        };
+        if let Some(session) = self.native_session.clone() {
+            bridge.run_native(move |cancelled| {
+                let result = session.evidence(&request, cancelled);
+                Event::NativeEvidence { request, result }
+            })?;
+        } else {
+            anyhow::ensure!(
+                !self.browser_closed,
+                "Wait for HavenGolf to verify the Portflow session"
+            );
+            bridge.queue(Command::Read(request))?;
+        }
         self.failed_evidence = None;
         self.pending_evidence = Some(Pending {
             id,
@@ -480,6 +578,72 @@ impl Connection {
                     });
                 }
                 Event::Disconnect if !self.handoff_in_progress() => self.stop(),
+                Event::BrowserTabClosed if !self.handoff_in_progress() => self.browser_tab_closed(),
+                Event::PortflowSession {
+                    origin,
+                    authorization,
+                    csrf,
+                } if self.paired => {
+                    self.verify_native(&origin, &authorization, csrf.as_deref());
+                }
+                Event::NativeVerified { attempt, result }
+                    if self
+                        .native_probe
+                        .as_ref()
+                        .is_some_and(|(active, _)| *active == attempt) =>
+                {
+                    let (_, session) = self.native_probe.take().unwrap();
+                    if result.is_ok() {
+                        self.native_session = Some(session);
+                        self.record_connection_step("Desktop Portflow HTTP session verified");
+                    } else {
+                        self.record_connection_step(
+                            "Could not verify an independent Portflow HTTP session",
+                        );
+                        if self.browser_closed && self.native_session.is_none() {
+                            self.stop();
+                        }
+                    }
+                }
+                Event::NativeEvidence { request, result }
+                    if self.accepts_evidence(
+                        &request.portfolio_id,
+                        &request.collection_id,
+                        &request.request_id,
+                    ) =>
+                {
+                    if let Err(EvidenceError::Session) = result {
+                        self.native_session = None;
+                        if self.browser_closed {
+                            self.stop();
+                            self.browser_error = Some(
+                                "The Portflow session expired. Sign in again to refresh it.".into(),
+                            );
+                            continue;
+                        }
+                    }
+                    match result {
+                        Ok(list) => {
+                            self.clear_requests();
+                            self.portfolio.evidence.insert(request.collection_id, list);
+                        }
+                        Err(reason) => {
+                            let id = request.collection_id.clone();
+                            let fallback = !self.browser_closed
+                                && self.bridge.as_ref().is_some_and(|bridge| {
+                                    bridge.queue(Command::Read(request)).is_ok()
+                                });
+                            if fallback {
+                                if let Some(pending) = &mut self.pending_evidence {
+                                    pending.since = Instant::now();
+                                }
+                            } else {
+                                self.clear_requests();
+                                self.failed_evidence = Some((id, reason));
+                            }
+                        }
+                    }
+                }
                 Event::PortflowProfile { name } if self.paired => {
                     self.portfolio.profile = Some(name);
                     self.record_connection_step("Portflow confirmed the session");
@@ -592,6 +756,8 @@ impl Connection {
                     self.media_result = Some(MediaResult::Failed(reason));
                 }
                 Event::PortflowUnavailable => {
+                    self.native_session = None;
+                    self.native_probe = None;
                     self.portfolio = Portfolio::default();
                     self.clear_requests();
                     if self.media_busy() {
@@ -623,7 +789,16 @@ struct Bridge {
     commands: Arc<Mutex<VecDeque<Command>>>,
     upload: Arc<Mutex<UploadSlot>>,
     notify: Arc<Notify>,
+    sender: SyncSender<Event>,
+    repaint: eframe::egui::Context,
+    cancelled: Arc<AtomicBool>,
     _shutdown: oneshot::Sender<()>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone)]
@@ -638,6 +813,26 @@ struct BridgeState {
 }
 
 impl Bridge {
+    fn run_native(&self, job: impl FnOnce(&AtomicBool) -> Event + Send + 'static) -> Result<()> {
+        let sender = self.sender.clone();
+        let repaint = self.repaint.clone();
+        let cancelled = self.cancelled.clone();
+        thread::Builder::new()
+            .name("portflow-http".into())
+            .spawn(move || {
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
+                }
+                let result = job(&cancelled);
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
+                }
+                let _ = sender.send(result);
+                repaint.request_repaint();
+            })?;
+        Ok(())
+    }
+
     fn queue(&self, command: Command) -> Result<()> {
         let mut queue = self
             .commands
@@ -683,11 +878,11 @@ impl Bridge {
         let state = BridgeState {
             key,
             proof,
-            sender,
+            sender: sender.clone(),
             commands: commands.clone(),
             upload: upload.clone(),
             notify: notify.clone(),
-            repaint,
+            repaint: repaint.clone(),
         };
         thread::Builder::new()
             .name("browser-bridge".into())
@@ -718,6 +913,9 @@ impl Bridge {
             commands,
             upload,
             notify,
+            sender,
+            repaint,
+            cancelled: Arc::new(AtomicBool::new(false)),
             _shutdown: shutdown,
         })
     }
@@ -963,12 +1161,12 @@ mod tests {
         let address = connection.address().unwrap().to_owned();
         let wrong = format!("{}/wrong", address.rsplit_once('/').unwrap().0);
 
-        assert!(send(&wrong, r#"{"kind":"hello","protocol":4}"#)?.starts_with("HTTP/1.1 401"));
+        assert!(send(&wrong, r#"{"kind":"hello","protocol":5}"#)?.starts_with("HTTP/1.1 401"));
         assert!(send(&address, r#"{"kind":"hello"}"#)?.starts_with("HTTP/1.1 426"));
         poll_until(&mut connection, |connection| {
             connection.needs_companion_update
         });
-        assert!(send(&address, r#"{"kind":"hello","protocol":4}"#)?.starts_with("HTTP/1.1 204"));
+        assert!(send(&address, r#"{"kind":"hello","protocol":5}"#)?.starts_with("HTTP/1.1 204"));
         poll_until(&mut connection, |connection| connection.paired);
         assert!(!connection.connected());
 

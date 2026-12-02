@@ -98,6 +98,9 @@ impl App {
         {
             muted(ui, format!("Signed in as {name}"));
         }
+        if self.live.can_close_browser() {
+            muted(ui, "You can close the sign-in tab and keep browsing here.");
+        }
         let entries = portfolio.collection_records();
         let entries = entries
             .into_iter()
@@ -158,12 +161,15 @@ impl App {
                 let evidence = portfolio.evidence.get(&selected.id);
                 trigger(
                     ui.add_enabled(
-                        !self.live.media_busy(),
+                        !self.live.media_busy() && self.live.browser_media_available(),
                         egui::Button::new("Upload file evidence"),
                     ),
                     current_action,
                     || Action::PickUpload(selected.id.clone()),
                 );
+                if self.live.browser_tab_is_closed() {
+                    muted(ui, "Pair a Portflow tab to preview or upload files.");
+                }
                 if self.live.media_busy() && self.preview.is_none() {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -222,7 +228,7 @@ impl App {
                             });
                             trigger(
                                 ui.add_enabled(
-                                    !self.live.media_busy(),
+                                    !self.live.media_busy() && self.live.browser_media_available(),
                                     egui::Button::new("Preview"),
                                 ),
                                 current_action,
@@ -279,6 +285,11 @@ impl App {
                     if self.live.can_show_browser() {
                         trigger(ui.button("Show Portflow browser  ↗"), action, || {
                             Action::ShowBrowser
+                        });
+                    }
+                    if self.live.browser_tab_is_closed() {
+                        trigger(ui.button("Reconnect for file actions"), action, || {
+                            Action::SignInWithBrowserTab
                         });
                     }
                     trigger(ui.button("Disconnect"), action, || Action::Disconnect);

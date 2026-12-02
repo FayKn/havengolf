@@ -25,7 +25,7 @@ impl ManagedBrowser {
         // Keep this directory across compatible releases. Change it when a loaded
         // companion can no longer handshake with the desktop. Chromium forwards
         // new launches to the process that already owns the directory.
-        let root = data_dir.join("Portflow desktop browser v2");
+        let root = data_dir.join("Portflow desktop browser v3");
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
