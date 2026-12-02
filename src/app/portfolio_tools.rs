@@ -249,7 +249,8 @@ impl App {
                     self.message = Some(("File evidence added to Portflow.".into(), false));
                     let _ = self.live.load_evidence(collection);
                 }
-                live::MediaResult::Edited(collection) => {
+                live::MediaResult::Edited(collection, evidence) => {
+                    self.thumbnails.refresh(evidence);
                     self.message = Some(("Evidence updated in Portflow.".into(), false));
                     let _ = self.live.load_evidence(collection);
                 }

@@ -176,7 +176,7 @@ impl PreviewDocument {
 }
 pub enum MediaResult {
     Uploaded(String),
-    Edited(String),
+    Edited(String, String),
     Preview(Capture),
     Failed(MediaError),
 }
@@ -241,7 +241,10 @@ impl Connection {
         let request_id = id.clone();
         bridge.run_native(move |cancelled| {
             match session.update_evidence(&portfolio, &evidence, files, goals, cancelled) {
-                Ok(()) => super::Event::EvidenceEdited { request_id },
+                Ok(()) => super::Event::EvidenceEdited {
+                    request_id,
+                    evidence,
+                },
                 Err(reason) => super::Event::PortflowMediaError { request_id, reason },
             }
         })?;
@@ -255,6 +258,31 @@ impl Connection {
     }
     pub fn media_busy(&self) -> bool {
         self.media.is_some()
+    }
+
+    pub fn thumbnail_scope(&self) -> Option<String> {
+        let host = self.native_session.as_ref()?.host();
+        let portfolio = self.portfolio.id.as_deref()?;
+        Some(format!("{host}/{portfolio}"))
+    }
+
+    pub fn load_thumbnail(&self, evidence: String) -> Result<uuid::Uuid> {
+        let session = self
+            .native_session
+            .clone()
+            .context("Connect to Portflow first")?;
+        let portfolio = self
+            .portfolio
+            .id
+            .clone()
+            .context("Open your Portflow portfolio first")?;
+        let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
+        let ticket = uuid::Uuid::new_v4();
+        bridge.run_native(move |cancelled| super::Event::Thumbnail {
+            ticket,
+            result: session.thumbnail(&portfolio, &evidence, cancelled),
+        })?;
+        Ok(ticket)
     }
 
     pub fn upload(

@@ -1,5 +1,5 @@
-Browse collections and preview evidence in an updated workspace.
+Evidence thumbnails and Portflow feedback are now in the portfolio workspace.
 
-- Choose a collection from the top bar and use the full workspace for evidence.
-- Add multiple files to one evidence item or version, and switch between attachments in the preview.
-- Read formatted Portflow free-text documents and zoom into sharper PDF and image previews.
+- Evidence rows show cached thumbnails for supported attachments, with a file icon for items without a thumbnail.
+- Read feedback and replies for collections and evidence, or ask people who already have access for feedback.
+- The collection feedback side panel remembers whether it was open. The top bar no longer shows your account name.

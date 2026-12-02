@@ -9,7 +9,9 @@ use crate::{export, live, model::*, update};
 
 mod connected;
 mod evidence_html;
+mod feedback;
 mod portfolio_tools;
+mod thumbnails;
 
 use portfolio_tools::{Preview, PrimaryCollection, UploadDialog};
 mod updates;
@@ -82,6 +84,8 @@ impl Remove {
 }
 
 enum Action {
+    CollectionFeedback,
+    EvidenceFeedback(String, String),
     UpdateChannel(update::Channel),
     SetPrimary(Option<PrimaryCollection>),
     PickUpload(String),
@@ -121,6 +125,8 @@ pub struct App {
     primary: Option<PrimaryCollection>,
     upload_dialog: Option<UploadDialog>,
     preview: Option<Preview>,
+    thumbnails: thumbnails::Thumbnails,
+    feedback_panel: feedback::FeedbackPanel,
     workspace: Workspace,
     path: Option<PathBuf>,
     page: Page,
@@ -179,6 +185,7 @@ impl App {
                 .font_data
                 .insert(name.into(), egui::FontData::from_static(data).into());
         }
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         let proportional = fonts
             .families
             .get_mut(&egui::FontFamily::Proportional)
@@ -193,7 +200,6 @@ impl App {
         fonts
             .families
             .insert(egui::FontFamily::Name("editorial".into()), headings);
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         ctx.set_fonts(fonts);
         ctx.set_style(style);
 
@@ -208,6 +214,8 @@ impl App {
             primary: None,
             upload_dialog: None,
             preview: None,
+            thumbnails: thumbnails::Thumbnails::default(),
+            feedback_panel: feedback::FeedbackPanel::default(),
             workspace: Workspace::default(),
             path,
             page: Page::Portflow,
@@ -241,6 +249,7 @@ impl App {
             }
         }
         app.restore_primary();
+        app.restore_feedback_panel();
         app
     }
 
@@ -256,16 +265,28 @@ impl App {
 
     fn apply(&mut self, action: Action, ctx: &egui::Context) -> Result<()> {
         match action {
+            Action::CollectionFeedback => {
+                let open =
+                    !self.feedback_panel.collection_open || self.feedback_panel.evidence.is_some();
+                self.set_feedback_panel_open(open);
+                ctx.request_repaint();
+            }
+            Action::EvidenceFeedback(id, title) => {
+                self.feedback_panel.evidence = Some((id, title));
+                ctx.request_repaint();
+            }
             Action::SetPrimary(primary) => {
                 self.set_primary(primary)?;
                 self.selected_collection = None;
             }
             Action::PickUpload(collection) => self.pick_upload(collection)?,
             Action::EditEvidence(collection, evidence) => {
-                self.open_evidence_editor(collection, evidence)?
+                self.open_evidence_editor(collection, evidence.clone())?;
+                self.thumbnails.refresh(evidence);
             }
             Action::PreviewEvidence(collection, evidence) => {
                 let title = self.live.preview(collection.clone(), evidence.clone(), 0)?;
+                self.thumbnails.refresh(evidence.clone());
                 self.preview = Some(Preview {
                     title,
                     collection,
@@ -313,6 +334,7 @@ impl App {
                     return Err(error);
                 }
                 self.selected_collection = None;
+                self.feedback_panel.evidence = None;
                 self.manual_setup = false;
                 self.managed_started = Some(std::time::Instant::now());
             }
@@ -321,6 +343,7 @@ impl App {
                 self.manual_setup = true;
                 self.live.start(ctx)?;
                 self.selected_collection = None;
+                self.feedback_panel.evidence = None;
                 self.page = Page::Connect;
                 self.search.clear();
                 self.copy_pairing(ctx)?;
@@ -337,7 +360,11 @@ impl App {
                     self.search.clear();
                     self.page = Page::Portflow;
                 }
+                if self.selected_collection.as_ref() != Some(&id) {
+                    self.feedback_panel.evidence = None;
+                }
                 self.selected_collection = Some(id.clone());
+                ctx.request_repaint();
                 if self
                     .live
                     .portfolio
@@ -359,6 +386,7 @@ impl App {
                 self.live.stop();
                 self.managed_started = None;
                 self.selected_collection = None;
+                self.feedback_panel.evidence = None;
                 self.message = None;
             }
             Action::ExportCompanion => {
@@ -373,6 +401,9 @@ impl App {
                 }
             }
             Action::Page(page) => {
+                if page != Page::Portflow {
+                    self.feedback_panel.evidence = None;
+                }
                 self.page = page;
                 self.search.clear();
                 if self.message.as_ref().is_some_and(|(_, error)| !error) {
@@ -454,6 +485,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         self.watch_media(ctx);
+        self.thumbnails
+            .poll(ctx, &mut self.live, self.path.as_deref());
         self.updater.poll();
         if let Some(started) = self.managed_started {
             if self.live.connected() {
@@ -505,6 +538,7 @@ impl eframe::App for App {
                 };
                 if let Some(id) = preferred.or(default).map(|entry| entry.id.clone()) {
                     self.selected_collection = Some(id.clone());
+                    self.feedback_panel.evidence = None;
                     if !self.live.portfolio.evidence.contains_key(&id) {
                         let _ = self.live.load_evidence(id);
                     }
@@ -514,6 +548,7 @@ impl eframe::App for App {
         if self.live.has_pending_read() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+        self.update_feedback();
         let mut action = None;
         let modal_open = self.editor.is_some()
             || self.remove.is_some()
@@ -528,8 +563,11 @@ impl eframe::App for App {
             .resizable(false)
             .frame(sidebar)
             .show(ctx, |ui| {
-                ui.add_enabled_ui(!modal_open, |ui| self.navigation(ui, &mut action));
+                ui.add_enabled_ui(!modal_open && !self.feedback_panel.sending(), |ui| {
+                    self.navigation(ui, &mut action)
+                });
             });
+        self.show_feedback_panel(ctx, !modal_open);
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
@@ -537,7 +575,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(34, 20)),
             )
             .show(ctx, |ui| {
-                ui.add_enabled_ui(!modal_open, |ui| {
+                ui.add_enabled_ui(!modal_open && !self.feedback_panel.sending(), |ui| {
                     self.toolbar(ui, &mut action);
                     if let Some((message, error)) = &self.message {
                         ui.label(RichText::new(message).color(if *error {
@@ -679,7 +717,7 @@ impl App {
                 self.collection_dropdown(ui, action);
             }
             if self.page.searchable() {
-                let width = (ui.available_width() - 166.0).clamp(125.0, 380.0);
+                let width = ui.available_width().clamp(50.0, 380.0);
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .desired_width(width)
@@ -697,27 +735,12 @@ impl App {
             } else {
                 ui.label(display(Local::now().format("%A, %d %B").to_string(), 14.0));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = self
-                    .live
-                    .portfolio
-                    .profile
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("HU sign-in");
-                trigger(
-                    ui.add(egui::Button::new(label).truncate())
-                        .on_hover_text("HU connection"),
-                    action,
-                    || Action::Page(Page::Connect),
-                );
-            });
         });
         ui.add_space(8.0);
         ui.separator();
     }
 
-    fn content(&self, ui: &mut Ui, action: &mut Option<Action>) {
+    fn content(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         let portfolio = &self.workspace.portfolio;
         if self.page.is_preferences() {
             self.settings_navigation(ui, action);

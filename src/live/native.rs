@@ -12,6 +12,7 @@ use reqwest::{
 use serde_json::Value;
 use url::Url;
 
+mod feedback;
 mod file_actions;
 use super::{EvidenceError, EvidenceList, EvidenceRequest, PortflowRecord};
 pub(super) use file_actions::render_pdf;
@@ -31,6 +32,9 @@ pub(super) fn identifier(value: &str) -> bool {
 }
 
 impl Session {
+    pub(super) fn host(&self) -> &str {
+        self.origin.host_str().unwrap_or_default()
+    }
     pub fn new(origin: &str, authorization: &str, csrf: Option<&str>) -> Option<Self> {
         if !matches!(
             origin,

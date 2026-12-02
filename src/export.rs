@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::model::{Evidence, Snapshot, web_url};
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -27,14 +27,17 @@ use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 mod browser;
+mod feedback;
 mod media;
 mod native;
 
+pub use feedback::{FeedbackCommand, FeedbackEntry, FeedbackError, FeedbackResult, FeedbackTarget};
 pub use media::{
     Capture, GoalPicker, MediaError, MediaResult, OfficeSlide, PreviewDocument, PreviewSheet,
     SlidePicture, SlideText, Upload,
 };
 use media::{Command, MediaOperation, PROTOCOL, UploadSlot};
+type ThumbnailResult = std::result::Result<Option<image::RgbaImage>, MediaError>;
 
 use browser::ManagedBrowser;
 
@@ -52,6 +55,16 @@ pub struct PortflowRecord {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
     #[serde(skip)]
+    Thumbnail {
+        ticket: Uuid,
+        result: ThumbnailResult,
+    },
+    #[serde(skip)]
+    Feedback {
+        ticket: Uuid,
+        result: std::result::Result<FeedbackResult, FeedbackError>,
+    },
+    #[serde(skip)]
     GoalPicker {
         ticket: Uuid,
         result: std::result::Result<GoalPicker, MediaError>,
@@ -59,6 +72,7 @@ enum Event {
     #[serde(skip)]
     EvidenceEdited {
         request_id: String,
+        evidence: String,
     },
     LaunchPageOpened,
     Hello {
@@ -247,6 +261,9 @@ pub struct Connection {
     pub failed_evidence: Option<(String, EvidenceError)>,
     media: Option<MediaOperation>,
     pub media_result: Option<MediaResult>,
+    pub thumbnail: Option<(Uuid, ThumbnailResult)>,
+    pub feedback: Option<(Uuid, std::result::Result<FeedbackResult, FeedbackError>)>,
+    feedback_ticket: Option<Uuid>,
     pub goal_picker: Option<(Uuid, std::result::Result<GoalPicker, MediaError>)>,
     goal_ticket: Option<Uuid>,
     diagnostics: Vec<&'static str>,
@@ -624,20 +641,26 @@ impl Connection {
             .and_then(|bridge| bridge.incoming.try_recv().ok())
         {
             match event {
+                Event::Thumbnail { ticket, result } => self.thumbnail = Some((ticket, result)),
+                Event::Feedback { ticket, result } if self.feedback_ticket == Some(ticket) => {
+                    self.feedback = Some((ticket, result));
+                }
                 Event::GoalPicker { ticket, result } => {
                     if self.goal_ticket == Some(ticket) {
                         self.goal_picker = Some((ticket, result));
                     }
                 }
-                Event::EvidenceEdited { request_id }
-                    if self
-                        .media
-                        .as_ref()
-                        .is_some_and(|media| media.id == request_id) =>
+                Event::EvidenceEdited {
+                    request_id,
+                    evidence,
+                } if self
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.id == request_id) =>
                 {
                     let collection = self.media.take().unwrap().collection;
                     self.clear_media();
-                    self.media_result = Some(MediaResult::Edited(collection));
+                    self.media_result = Some(MediaResult::Edited(collection, evidence));
                 }
                 Event::LaunchPageOpened => {
                     self.record_connection_step("Browser opened the sign-in page")

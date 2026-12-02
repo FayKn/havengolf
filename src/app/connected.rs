@@ -108,7 +108,7 @@ impl App {
             });
     }
 
-    pub(super) fn portflow(&self, ui: &mut Ui, action: &mut Option<Action>) {
+    pub(super) fn portflow(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         if !self.live.connected() {
             self.sign_in_cover(ui, action);
             return;
@@ -131,10 +131,12 @@ impl App {
             );
             return;
         };
-        let details = |ui: &mut Ui, current_action: &mut Option<Action>| {
+        let query = self.search.trim().to_lowercase();
+        let matches = |value: &str| value.to_lowercase().contains(&query);
+        let mut details = |ui: &mut Ui, current_action: &mut Option<Action>| {
             card(ui, SURFACE, |ui| {
                 use egui_phosphor::regular::{
-                    ARROW_CLOCKWISE, EYE, FILE, PENCIL_SIMPLE, UPLOAD_SIMPLE,
+                    ARROW_CLOCKWISE, CHAT_CIRCLE, EYE, PENCIL_SIMPLE, UPLOAD_SIMPLE,
                 };
                 let evidence = portfolio.evidence.get(&selected.id);
                 ui.horizontal_wrapped(|ui| {
@@ -155,6 +157,15 @@ impl App {
                         ),
                         current_action,
                         || Action::LoadEvidence(selected.id.clone()),
+                    );
+                    trigger(
+                        ui.selectable_label(
+                            self.feedback_panel.collection_open
+                                && self.feedback_panel.evidence.is_none(),
+                            format!("{CHAT_CIRCLE}  Collection feedback"),
+                        ),
+                        current_action,
+                        || Action::CollectionFeedback,
                     );
                 });
                 if self.live.media_busy() && self.preview.is_none()
@@ -178,12 +189,12 @@ impl App {
                     } else {
                         muted(ui, format!("{} evidence items", list.entries.len()));
                     }
-                    let collection_matches = self.matches(&[&selected.title]);
+                    let collection_matches = matches(&selected.title);
                     let results: Vec<_> = list
                         .entries
                         .iter()
                         .filter(|item| {
-                            collection_matches || self.matches(&[&item.title, &item.format])
+                            collection_matches || matches(&item.title) || matches(&item.format)
                         })
                         .collect();
                     if results.is_empty() && !list.entries.is_empty() {
@@ -192,32 +203,70 @@ impl App {
                     for item in results {
                         ui.separator();
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(FILE).size(20.0).color(MUTED));
-                            let title_width = (ui.available_width() - 194.0).max(85.0);
-                            ui.vertical(|ui| {
-                                ui.set_width(title_width);
-                                ui.add(egui::Label::new(display(&item.title, 16.0)).truncate())
-                                    .on_hover_text(&item.title);
-                                if !item.format.is_empty() {
-                                    muted(ui, &item.format);
-                                }
+                            let compact = ui.available_width() < 435.0;
+                            self.thumbnails.show(ui, &self.live, item);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                trigger(
+                                    ui.add(egui::Button::new(CHAT_CIRCLE))
+                                        .on_hover_text("Evidence feedback"),
+                                    current_action,
+                                    || {
+                                        Action::EvidenceFeedback(
+                                            item.id.clone(),
+                                            item.title.clone(),
+                                        )
+                                    },
+                                );
+                                trigger(
+                                    ui.add_enabled(
+                                        self.live.can_edit_evidence() && !self.live.media_busy(),
+                                        egui::Button::new(if compact {
+                                            PENCIL_SIMPLE.to_owned()
+                                        } else {
+                                            format!("{PENCIL_SIMPLE}  Edit")
+                                        }),
+                                    )
+                                    .on_hover_text("Edit evidence"),
+                                    current_action,
+                                    || Action::EditEvidence(selected.id.clone(), item.id.clone()),
+                                );
+                                trigger(
+                                    ui.add_enabled(
+                                        !self.live.media_busy() && self.live.media_available(),
+                                        egui::Button::new(if compact {
+                                            EYE.to_owned()
+                                        } else {
+                                            format!("{EYE}  Preview")
+                                        }),
+                                    )
+                                    .on_hover_text("Preview evidence"),
+                                    current_action,
+                                    || {
+                                        Action::PreviewEvidence(
+                                            selected.id.clone(),
+                                            item.id.clone(),
+                                        )
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 40.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(display(&item.title, 16.0)).truncate(),
+                                        )
+                                        .on_hover_text(&item.title);
+                                        if !item.format.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&item.format).color(MUTED),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    },
+                                );
                             });
-                            trigger(
-                                ui.add_enabled(
-                                    !self.live.media_busy() && self.live.media_available(),
-                                    egui::Button::new(format!("{EYE}  Preview")),
-                                ),
-                                current_action,
-                                || Action::PreviewEvidence(selected.id.clone(), item.id.clone()),
-                            );
-                            trigger(
-                                ui.add_enabled(
-                                    self.live.can_edit_evidence() && !self.live.media_busy(),
-                                    egui::Button::new(format!("{PENCIL_SIMPLE}  Edit")),
-                                ),
-                                current_action,
-                                || Action::EditEvidence(selected.id.clone(), item.id.clone()),
-                            );
                         });
                     }
                 }
@@ -327,14 +376,6 @@ impl App {
                     trigger(ui.button("Open HU Portflow  ↗"), action, || Action::OpenLink(CANVAS.into()));
                 });
             });
-    }
-
-    fn matches(&self, fields: &[&str]) -> bool {
-        let needle = self.search.trim().to_lowercase();
-        needle.is_empty()
-            || fields
-                .iter()
-                .any(|field| field.to_lowercase().contains(&needle))
     }
 }
 
