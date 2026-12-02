@@ -84,6 +84,7 @@ enum Action {
     UpdateChannel(update::Channel),
     SetPrimary(Option<PrimaryCollection>),
     PickUpload(String),
+    EditEvidence(String, String),
     PreviewEvidence(String, String),
     ShowBrowser,
     CheckUpdates,
@@ -258,11 +259,18 @@ impl App {
                 self.selected_collection = None;
             }
             Action::PickUpload(collection) => self.pick_upload(collection)?,
+            Action::EditEvidence(collection, evidence) => {
+                self.open_evidence_editor(collection, evidence)?
+            }
             Action::PreviewEvidence(collection, evidence) => {
                 let title = self.live.preview(collection, evidence)?;
                 self.preview = Some(Preview {
                     title,
                     content: None,
+                    document: None,
+                    page: 0,
+                    slide_images: Vec::new(),
+                    render: None,
                 });
             }
             Action::ShowBrowser => self.live.show_browser()?,

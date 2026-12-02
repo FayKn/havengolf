@@ -98,9 +98,6 @@ impl App {
         {
             muted(ui, format!("Signed in as {name}"));
         }
-        if self.live.can_close_browser() {
-            muted(ui, "The desktop session is ready.");
-        }
         let entries = portfolio.collection_records();
         let entries = entries
             .into_iter()
@@ -230,6 +227,14 @@ impl App {
                                 ),
                                 current_action,
                                 || Action::PreviewEvidence(selected.id.clone(), item.id.clone()),
+                            );
+                            trigger(
+                                ui.add_enabled(
+                                    self.live.can_edit_evidence() && !self.live.media_busy(),
+                                    egui::Button::new("Edit"),
+                                ),
+                                current_action,
+                                || Action::EditEvidence(selected.id.clone(), item.id.clone()),
                             );
                         });
                     }

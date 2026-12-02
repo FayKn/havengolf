@@ -6,7 +6,7 @@ A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow c
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. HavenGolf verifies the desktop session, closes its dedicated sign-in tab, and opens **Portfolio**.
+3. Complete the institution’s normal sign-in. HavenGolf opens **Portfolio**, then quits the dedicated sign-in browser after about five seconds. Pairing an existing browser leaves that browser open.
 
 Uploads, collections, and evidence previews work directly in HavenGolf once the desktop session is ready. **Disconnect** clears the session from memory. If Portflow expires the credential, sign in again.
 
@@ -24,7 +24,9 @@ Use this option if Brave or Chromium is unavailable or you prefer to reuse your 
 
 Canvas launches Portflow. Once Portflow accepts a direct HTTPS request, HavenGolf can keep loading evidence with the Portflow credential held in memory. Requests are limited to Portflow’s two production hosts. Browser cookies and HU credentials stay in the browser. Closing HavenGolf or selecting **Disconnect** clears the session. If Portflow expires the credential, sign in again.
 
-To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title and destination. HavenGolf uploads the file to the storage location returned by Portflow and creates an evidence item in the selected collection. Choose **Preview** to see an image, the first page of a PDF, or selectable text when available.
+To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title, destination, and any goals. Use **Edit** beside an evidence item to upload a new Portflow version or change its linked goals. Earlier versions stay in Portflow.
+
+**Preview** supports PDF page navigation, Excel worksheets, Word documents, and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. Without that conversion, HavenGolf can show DOCX text and basic first-slide layout for PPTX files.
 
 Choose your preferred landing collection in **Settings → General → Primary collection**.
 

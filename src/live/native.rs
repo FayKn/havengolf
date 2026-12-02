@@ -14,6 +14,7 @@ use url::Url;
 
 mod file_actions;
 use super::{EvidenceError, EvidenceList, EvidenceRequest, PortflowRecord};
+pub(super) use file_actions::render_pdf;
 
 #[derive(Clone)]
 pub(super) struct Session {

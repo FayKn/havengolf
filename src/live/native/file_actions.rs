@@ -107,6 +107,9 @@ impl Session {
         if matches!(status.as_u16(), 401 | 403) {
             return Err(MediaError::Session);
         }
+        if status.as_u16() == 204 {
+            return Ok(Value::Null);
+        }
         let failure = if uncertain && (status.is_success() || status.is_server_error()) {
             MediaError::Unconfirmed
         } else {
@@ -117,24 +120,19 @@ impl Session {
             .ok_or(failure)
     }
 
-    pub(in crate::live) fn upload(
+    fn transfer_file(
         &self,
-        portfolio: &str,
-        collection: &str,
-        upload: Upload,
+        client: &Client,
+        upload: &Upload,
         cancelled: &AtomicBool,
-    ) -> Result<(), MediaError> {
-        if !identifier(portfolio) {
-            return Err(MediaError::Collection);
+    ) -> Result<Value, MediaError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(MediaError::Session);
         }
-        let collection = collection
-            .parse::<u64>()
-            .map_err(|_| MediaError::Collection)?;
-        let client = Self::client().map_err(|_| MediaError::File)?;
         let mime = mime_type(&upload.filename);
         let checksum = STANDARD.encode(md5::compute(&upload.bytes).0);
         let blob = self.post_json(
-            &client,
+            client,
             "/api/v1/direct-uploads",
             json!({
                 "blob": {
@@ -190,6 +188,25 @@ impl Session {
         if cancelled.load(Ordering::Relaxed) {
             return Err(MediaError::Session);
         }
+        Ok(json!({"signed_id": signed_id, "file_name": upload.filename, "type": mime}))
+    }
+
+    pub(in crate::live) fn upload(
+        &self,
+        portfolio: &str,
+        collection: &str,
+        upload: Upload,
+        goals: &[u64],
+        cancelled: &AtomicBool,
+    ) -> Result<(), MediaError> {
+        if !identifier(portfolio) {
+            return Err(MediaError::Collection);
+        }
+        let collection = collection
+            .parse::<u64>()
+            .map_err(|_| MediaError::Collection)?;
+        let client = Self::client().map_err(|_| MediaError::File)?;
+        let file = self.transfer_file(&client, &upload, cancelled)?;
         let path = format!("/api/v1/portfolios/{portfolio}/evidence");
         let evidence = self.post_json(
             &client,
@@ -198,9 +215,9 @@ impl Session {
                 "name": upload.title,
                 "version_type": "file",
                 "collection_ids": [collection],
-                "goal_ids": [],
+                "goal_ids": goals,
                 "activity_ids": [],
-                "files": [{"signed_id": signed_id, "file_name": upload.filename, "type": mime}]
+                "files": [file]
             }),
             true,
         )?;
@@ -213,6 +230,116 @@ impl Session {
             return Err(MediaError::Unconfirmed);
         }
         Ok(())
+    }
+
+    pub(in crate::live) fn update_evidence(
+        &self,
+        portfolio: &str,
+        evidence: &str,
+        file: Option<Upload>,
+        goals: Option<Vec<u64>>,
+        cancelled: &AtomicBool,
+    ) -> Result<(), MediaError> {
+        if !identifier(portfolio) || !identifier(evidence) {
+            return Err(MediaError::Collection);
+        }
+        let client = Self::client().map_err(|_| MediaError::File)?;
+        let base = format!("/api/v1/portfolios/{portfolio}/evidence/{evidence}");
+        let mut version_saved = false;
+        if let Some(upload) = file {
+            let file = self.transfer_file(&client, &upload, cancelled)?;
+            self.post_json(
+                &client,
+                &format!("{base}/versions"),
+                json!({
+                    "version_type": "file", "files": [file], "existing_files": []
+                }),
+                true,
+            )?;
+            version_saved = true;
+        }
+        if let Some(goals) = goals {
+            let result = (|| {
+                let sub_goals = self.goal_list(&client, &format!("{base}/sub-goals"))?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(MediaError::Session);
+                }
+                self.post_json(&client, &format!("{base}/link-to-goals-and-sub-goals"), json!({
+                    "goal_ids": goals, "sub_goal_ids": sub_goals.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+                }), true).map_err(|error| match error {
+                    MediaError::Session => MediaError::Session,
+                    _ => MediaError::GoalSave,
+                })?;
+                Ok(())
+            })();
+            if result.is_err() && version_saved {
+                return Err(MediaError::VersionSaved);
+            }
+            result?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::live) fn evidence_goals(
+        &self,
+        portfolio: &str,
+        evidence: Option<&str>,
+    ) -> Result<super::super::GoalPicker, MediaError> {
+        if !identifier(portfolio) || evidence.is_some_and(|id| !identifier(id)) {
+            return Err(MediaError::Collection);
+        }
+        let client = Self::client().map_err(|_| MediaError::File)?;
+        let base = format!("/api/v1/portfolios/{portfolio}");
+        let choices = self.goal_list(&client, &format!("{base}/goal-options"))?;
+        let selected = match evidence {
+            Some(id) => self
+                .goal_list(&client, &format!("{base}/evidence/{id}/goals"))?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(super::super::GoalPicker { choices, selected })
+    }
+
+    fn goal_list(&self, client: &Client, path: &str) -> Result<Vec<(u64, String)>, MediaError> {
+        let mut url = self.origin.join(path).map_err(|_| MediaError::Goals)?;
+        let mut result = Vec::new();
+        for page in 1..=24 {
+            let (body, link) = self
+                .get(client, url.clone())
+                .map_err(|_| MediaError::Goals)?;
+            let rows = body
+                .as_array()
+                .or_else(|| {
+                    ["data", "goals", "sub_goals", "items", "value"]
+                        .iter()
+                        .find_map(|key| body.get(key)?.as_array())
+                })
+                .ok_or(MediaError::Goals)?;
+            for row in rows {
+                let row = row.get("goal").or(row.get("sub_goal")).unwrap_or(row);
+                let id = row
+                    .get("id")
+                    .and_then(lookup_id)
+                    .and_then(|id| id.parse().ok())
+                    .ok_or(MediaError::Goals)?;
+                let name = row
+                    .get("name")
+                    .or(row.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !result.iter().any(|(key, _)| *key == id) {
+                    result.push((id, name.chars().take(200).collect()));
+                }
+            }
+            match super::next_page(&url, &body, link.as_deref(), page) {
+                Some(next) if next != url => url = next,
+                Some(_) => return Err(MediaError::Goals),
+                None => return Ok(result),
+            }
+        }
+        Err(MediaError::Goals)
     }
 
     pub(in crate::live) fn preview(
@@ -244,6 +371,7 @@ impl Session {
             return Ok(Capture {
                 text: text.chars().take(20000).collect(),
                 image: None,
+                document: None,
             });
         }
         for file in files.iter().take(8) {
@@ -259,43 +387,99 @@ impl Session {
                 )
                 .map_err(preview_error)?;
             let preview = preview.get("data").unwrap_or(&preview);
-            let Some(url) = [
-                "previewUrl",
+            let name = ["/file/file_name", "/file/fileName"]
+                .iter()
+                .find_map(|path| file.pointer(path)?.as_str())
+                .unwrap_or_default();
+            let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let spreadsheet =
+                matches!(extension.as_str(), "xls" | "xlsx" | "xlsm" | "xlsb" | "ods");
+            let mut keys = [
                 "preview_url",
-                "objectUrl",
+                "previewUrl",
                 "object_url",
-                "downloadUrl",
+                "objectUrl",
                 "download_url",
-            ]
-            .into_iter()
-            .filter_map(|key| preview.get(key).and_then(Value::as_str))
-            .find_map(storage_url) else {
-                continue;
-            };
-            let response = storage_client()?
-                .get(url)
-                .send()
-                .map_err(|_| MediaError::Preview)?;
-            let Some(bytes) = read_body(response, 24 * 1024 * 1024) else {
-                continue;
-            };
-            if let Some(image) = render_image(&bytes) {
-                return Ok(Capture {
-                    text: String::new(),
-                    image: Some(image),
-                });
+                "downloadUrl",
+            ];
+            if spreadsheet {
+                keys.rotate_right(2);
             }
-            if file
-                .pointer("/file/content_type")
-                .or(file.pointer("/file/contentType"))
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind.starts_with("text/"))
-                && let Ok(text) = String::from_utf8(bytes)
+            let storage = storage_client().map_err(|_| MediaError::Preview)?;
+            for url in keys
+                .into_iter()
+                .filter_map(|key| preview.get(key)?.as_str())
+                .filter_map(storage_url)
             {
-                return Ok(Capture {
-                    text: text.chars().take(20000).collect(),
-                    image: None,
+                let Some(bytes) = storage
+                    .get(url)
+                    .send()
+                    .ok()
+                    .and_then(|response| read_body(response, 24 * 1024 * 1024))
+                else {
+                    continue;
+                };
+                if bytes.starts_with(b"%PDF-") {
+                    let pages = hayro::hayro_syntax::Pdf::new(bytes.clone())
+                        .ok()
+                        .map_or(0, |pdf| pdf.pages().len());
+                    if pages == 0 {
+                        continue;
+                    }
+                    let one_slide = matches!(extension.as_str(), "ppt" | "pptx" | "pptm" | "odp");
+                    if let Some(image) = crate::live::PreviewDocument::render_page(&bytes, 0) {
+                        return Ok(Capture {
+                            text: String::new(),
+                            image: Some(image),
+                            document: (!one_slide && pages > 1).then(|| {
+                                crate::live::PreviewDocument::Pdf {
+                                    bytes: bytes.into(),
+                                    pages,
+                                }
+                            }),
+                        });
+                    }
+                    continue;
+                }
+                if let Some(image) = render_image(&bytes) {
+                    return Ok(Capture {
+                        text: String::new(),
+                        image: Some(image),
+                        document: None,
+                    });
+                }
+                if spreadsheet && let Some(sheets) = spreadsheet_preview(&bytes) {
+                    return Ok(Capture {
+                        text: String::new(),
+                        image: None,
+                        document: Some(crate::live::PreviewDocument::Sheets(sheets)),
+                    });
+                }
+                if matches!(extension.as_str(), "pptx" | "pptm")
+                    && let Some(slide) = powerpoint_preview(&bytes)
+                {
+                    return Ok(Capture {
+                        text: String::new(),
+                        image: None,
+                        document: Some(crate::live::PreviewDocument::Slide(slide)),
+                    });
+                }
+                let text = office_text(&bytes, &extension).or_else(|| {
+                    if matches!(extension.as_str(), "txt" | "md" | "csv") {
+                        std::str::from_utf8(&bytes)
+                            .ok()
+                            .map(|text| text.chars().take(120_000).collect())
+                    } else {
+                        None
+                    }
                 });
+                if let Some(text) = text {
+                    return Ok(Capture {
+                        text,
+                        image: None,
+                        document: None,
+                    });
+                }
             }
         }
         Err(MediaError::Preview)
@@ -310,11 +494,6 @@ fn preview_error(error: EvidenceError) -> MediaError {
 }
 
 fn render_image(bytes: &[u8]) -> Option<String> {
-    if bytes.starts_with(b"%PDF-") {
-        return std::panic::catch_unwind(|| render_pdf(bytes))
-            .ok()
-            .flatten();
-    }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -327,13 +506,13 @@ fn render_image(bytes: &[u8]) -> Option<String> {
     encode_preview(&scaled)
 }
 
-fn render_pdf(bytes: &[u8]) -> Option<String> {
+pub(in crate::live) fn render_pdf(bytes: &[u8], page_index: usize) -> Option<String> {
     use hayro::{
         PixmapSettings, RenderCache, RenderSettings, hayro_interpret::InterpreterSettings,
         hayro_syntax::Pdf, vello_cpu::color::palette::css::WHITE,
     };
     let pdf = Pdf::new(bytes.to_vec()).ok()?;
-    let page = pdf.pages().iter().next()?;
+    let page = pdf.pages().get(page_index)?;
     let (width, height) = page.render_dimensions();
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return None;
@@ -368,4 +547,328 @@ fn encode_preview(image: &image::RgbImage) -> Option<String> {
         .ok()?;
     let encoded = STANDARD.encode(jpeg);
     (encoded.len() <= 700000).then_some(encoded)
+}
+
+fn spreadsheet_preview(bytes: &[u8]) -> Option<Vec<crate::live::PreviewSheet>> {
+    use calamine::Reader;
+    if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
+        if archive.len() > 4000 {
+            return None;
+        }
+        let total = (0..archive.len()).try_fold(0_u64, |total, index| {
+            total.checked_add(archive.by_index_raw(index).ok()?.size())
+        })?;
+        if total > 96 * 1024 * 1024 {
+            return None;
+        }
+    }
+    let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(bytes)).ok()?;
+    let mut sheets = Vec::new();
+    for name in workbook.sheet_names().into_iter().take(100) {
+        let Ok(range) = workbook.worksheet_range(&name) else {
+            continue;
+        };
+        let (start_row, start_column) = range.start().unwrap_or_default();
+        let rows = range
+            .rows()
+            .take(2000)
+            .map(|row| {
+                row.iter()
+                    .take(80)
+                    .map(|cell| cell.to_string().chars().take(500).collect())
+                    .collect()
+            })
+            .collect();
+        sheets.push(crate::live::PreviewSheet {
+            name,
+            start_row,
+            start_column,
+            rows,
+            truncated: range.height() > 2000 || range.width() > 80,
+        });
+    }
+    (!sheets.is_empty()).then_some(sheets)
+}
+
+fn office_text(bytes: &[u8], extension: &str) -> Option<String> {
+    let path = match extension {
+        "docx" | "docm" => "word/document.xml",
+        _ => return None,
+    };
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let xml = read_office_xml(&mut archive, path)?;
+    let doc = roxmltree::Document::parse(&xml).ok()?;
+    let mut output = String::new();
+    for paragraph in doc.descendants().filter(|node| node.has_tag_name("p")) {
+        for run in paragraph
+            .descendants()
+            .filter(|node| node.has_tag_name("t"))
+        {
+            if let Some(text) = run.text() {
+                output.push_str(text);
+            }
+        }
+        output.push('\n');
+        if output.len() >= 120_000 {
+            break;
+        }
+    }
+    (!output.trim().is_empty()).then_some(output)
+}
+
+fn powerpoint_preview(bytes: &[u8]) -> Option<crate::live::OfficeSlide> {
+    use crate::live::{OfficeSlide, SlideText};
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let presentation = read_office_xml(&mut archive, "ppt/presentation.xml")?;
+    let presentation = roxmltree::Document::parse(&presentation).ok()?;
+    let root = presentation.root_element();
+    let dimensions = root.children().find(|node| node.has_tag_name("sldSz"))?;
+    let number = |node: roxmltree::Node<'_, '_>, name| {
+        node.attribute(name)?
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    let width = number(dimensions, "cx")?.max(1.0);
+    let height = number(dimensions, "cy")?.max(1.0);
+    let id = root
+        .children()
+        .find(|node| node.has_tag_name("sldIdLst"))?
+        .children()
+        .find(|node| node.has_tag_name("sldId"))?
+        .attributes()
+        .find(|attr| attr.name() == "id" && attr.namespace().is_some())?
+        .value();
+    let relations = read_office_xml(&mut archive, "ppt/_rels/presentation.xml.rels")?;
+    let relations = roxmltree::Document::parse(&relations).ok()?;
+    let target = relations
+        .root_element()
+        .children()
+        .find(|node| node.attribute("Id") == Some(id))?
+        .attribute("Target")?;
+    let path = target
+        .strip_prefix('/')
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("ppt/{target}"));
+    if !path.starts_with("ppt/slides/") || path.contains("..") {
+        return None;
+    }
+    let xml = read_office_xml(&mut archive, &path)?;
+    let document = roxmltree::Document::parse(&xml).ok()?;
+    let color = |node: roxmltree::Node<'_, '_>| {
+        let value = node
+            .descendants()
+            .find(|node| node.has_tag_name("srgbClr"))?
+            .attribute("val")?;
+        let rgb = u32::from_str_radix(value, 16).ok()?;
+        Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])
+    };
+    let background = document
+        .descendants()
+        .find(|node| node.has_tag_name("bg"))
+        .and_then(color)
+        .unwrap_or([255; 3]);
+    let mut pictures = Vec::new();
+    if let Some((directory, filename)) = path.rsplit_once('/')
+        && let Some(relations) =
+            read_office_xml(&mut archive, &format!("{directory}/_rels/{filename}.rels"))
+        && let Ok(relations) = roxmltree::Document::parse(&relations)
+    {
+        for picture in document
+            .descendants()
+            .filter(|node| node.has_tag_name("pic"))
+            .take(16)
+        {
+            let Some(embed) = picture
+                .descendants()
+                .find(|node| node.has_tag_name("blip"))
+                .and_then(|node| node.attributes().find(|attr| attr.name() == "embed"))
+                .map(|attr| attr.value())
+            else {
+                continue;
+            };
+            let Some(media) = relations
+                .root_element()
+                .children()
+                .find(|node| {
+                    node.attribute("Id") == Some(embed)
+                        && node.attribute("TargetMode") != Some("External")
+                })
+                .and_then(|node| node.attribute("Target"))
+                .and_then(|target| {
+                    target
+                        .strip_prefix("../media/")
+                        .or_else(|| target.strip_prefix("/ppt/media/"))
+                })
+                .filter(|target| !target.contains(['/', '\\']) && *target != "..")
+            else {
+                continue;
+            };
+            let Some(transform) = picture
+                .children()
+                .find(|node| node.has_tag_name("spPr"))
+                .and_then(|node| node.children().find(|node| node.has_tag_name("xfrm")))
+            else {
+                continue;
+            };
+            let rect = (|| {
+                let position = transform.children().find(|node| node.has_tag_name("off"))?;
+                let extent = transform.children().find(|node| node.has_tag_name("ext"))?;
+                Some([
+                    number(position, "x")?,
+                    number(position, "y")?,
+                    number(extent, "cx")?,
+                    number(extent, "cy")?,
+                ])
+            })();
+            let Some(rect) = rect else {
+                continue;
+            };
+            let Ok(file) = archive.by_name(&format!("ppt/media/{media}")) else {
+                continue;
+            };
+            let mut raw = Vec::new();
+            if file
+                .take(10 * 1024 * 1024 + 1)
+                .read_to_end(&mut raw)
+                .is_err()
+                || raw.len() > 10 * 1024 * 1024
+            {
+                continue;
+            }
+            if let Some(image) = render_image(&raw) {
+                pictures.push(crate::live::SlidePicture { rect, image });
+            }
+        }
+    }
+    let mut text_boxes = Vec::new();
+    for shape in document
+        .descendants()
+        .filter(|node| node.has_tag_name("sp"))
+        .take(160)
+    {
+        let Some(body) = shape.children().find(|node| node.has_tag_name("txBody")) else {
+            continue;
+        };
+        let text = body
+            .children()
+            .filter(|node| node.has_tag_name("p"))
+            .map(|paragraph| {
+                paragraph
+                    .descendants()
+                    .filter(|node| node.has_tag_name("t"))
+                    .filter_map(|node| node.text())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.trim().is_empty() {
+            continue;
+        }
+        let transform = shape
+            .children()
+            .find(|node| node.has_tag_name("spPr"))
+            .and_then(|props| props.children().find(|node| node.has_tag_name("xfrm")));
+        let position =
+            transform.and_then(|node| node.children().find(|node| node.has_tag_name("off")));
+        let extent =
+            transform.and_then(|node| node.children().find(|node| node.has_tag_name("ext")));
+        let run = body.descendants().find(|node| node.has_tag_name("rPr"));
+        let rect = [
+            position
+                .and_then(|node| number(node, "x"))
+                .unwrap_or(width * 0.06),
+            position
+                .and_then(|node| number(node, "y"))
+                .unwrap_or(height * (0.08 + 0.16 * text_boxes.len() as f32)),
+            extent
+                .and_then(|node| number(node, "cx"))
+                .unwrap_or(width * 0.88),
+            extent
+                .and_then(|node| number(node, "cy"))
+                .unwrap_or(height * 0.16),
+        ];
+        text_boxes.push(SlideText {
+            rect,
+            size: run
+                .and_then(|node| number(node, "sz"))
+                .unwrap_or(if text_boxes.is_empty() {
+                    3200.0
+                } else {
+                    2000.0
+                })
+                * 127.0,
+            color: run.and_then(color).unwrap_or([27, 24, 31]),
+            text: text.chars().take(4000).collect(),
+        });
+    }
+    (!text_boxes.is_empty() || !pictures.is_empty()).then_some(OfficeSlide {
+        width,
+        height,
+        background,
+        text_boxes,
+        pictures,
+    })
+}
+
+fn read_office_xml(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, path: &str) -> Option<String> {
+    let mut xml = String::new();
+    archive
+        .by_name(path)
+        .ok()?
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut xml)
+        .ok()?;
+    (xml.len() <= 4 * 1024 * 1024).then_some(xml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn office_file(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, xml) in entries {
+            archive
+                .start_file(*path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(xml.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn word_preview_reads_all_paragraphs_from_the_document() {
+        let file = office_file(&[(
+            "word/document.xml",
+            r#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p></w:body></w:document>"#,
+        )]);
+        assert_eq!(
+            office_text(&file, "docx").as_deref(),
+            Some("First\nSecond\n")
+        );
+    }
+
+    #[test]
+    fn powerpoint_preview_uses_the_first_slide_in_presentation_order() {
+        let file = office_file(&[
+            (
+                "ppt/presentation.xml",
+                r#"<p:presentation xmlns:p="urn:presentation" xmlns:r="urn:relationships"><p:sldIdLst><p:sldId id="257" r:id="rId2"/><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12000000" cy="6000000"/></p:presentation>"#,
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                r#"<Relationships><Relationship Id="rId2" Target="slides/slide2.xml"/><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>"#,
+            ),
+            (
+                "ppt/slides/slide2.xml",
+                r#"<p:sld xmlns:p="urn:presentation" xmlns:a="urn:drawing"><p:sp><p:txBody><a:p><a:r><a:t>First slide</a:t></a:r></a:p></p:txBody></p:sp></p:sld>"#,
+            ),
+        ]);
+        let slide = powerpoint_preview(&file).unwrap();
+        assert_eq!(slide.width / slide.height, 2.0);
+        assert_eq!(slide.text_boxes[0].text, "First slide");
+    }
 }

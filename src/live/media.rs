@@ -85,6 +85,9 @@ pub enum MediaError {
     Unconfirmed,
     Preview,
     Session,
+    Goals,
+    GoalSave,
+    VersionSaved,
 }
 
 impl MediaError {
@@ -100,6 +103,11 @@ impl MediaError {
             Self::Session => {
                 "The Portflow session couldn’t complete the request. Sign in again and retry."
             }
+            Self::Goals => "Couldn’t load the Portflow goals.",
+            Self::GoalSave => "Portflow didn’t confirm the goal changes. Reopen Edit to check.",
+            Self::VersionSaved => {
+                "The new version was saved. Portflow didn’t confirm the goal changes."
+            }
         }
     }
 }
@@ -108,20 +116,138 @@ impl MediaError {
 pub struct Capture {
     pub text: String,
     pub image: Option<String>,
+    #[serde(skip)]
+    pub document: Option<PreviewDocument>,
 }
 
+#[derive(Debug)]
+pub enum PreviewDocument {
+    Pdf { bytes: Arc<[u8]>, pages: usize },
+    Sheets(Vec<PreviewSheet>),
+    Slide(OfficeSlide),
+}
+
+#[derive(Debug)]
+pub struct PreviewSheet {
+    pub name: String,
+    pub start_row: u32,
+    pub start_column: u32,
+    pub rows: Vec<Vec<String>>,
+    pub truncated: bool,
+}
+#[derive(Debug)]
+pub struct OfficeSlide {
+    pub width: f32,
+    pub height: f32,
+    pub background: [u8; 3],
+    pub text_boxes: Vec<SlideText>,
+    pub pictures: Vec<SlidePicture>,
+}
+
+#[derive(Debug)]
+pub struct SlidePicture {
+    pub rect: [f32; 4],
+    pub image: String,
+}
+#[derive(Debug)]
+pub struct SlideText {
+    pub rect: [f32; 4],
+    pub size: f32,
+    pub color: [u8; 3],
+    pub text: String,
+}
+
+impl PreviewDocument {
+    pub fn render_page(bytes: &[u8], page: usize) -> Option<String> {
+        std::panic::catch_unwind(|| super::native::render_pdf(bytes, page))
+            .ok()
+            .flatten()
+    }
+}
 pub enum MediaResult {
     Uploaded(String),
+    Edited(String),
     Preview(Capture),
     Failed(MediaError),
 }
 
+pub struct GoalPicker {
+    pub choices: Vec<(u64, String)>,
+    pub selected: Vec<u64>,
+}
+
 impl Connection {
+    pub fn can_edit_evidence(&self) -> bool {
+        self.connected() && self.native_session.is_some()
+    }
+
+    pub fn load_goal_picker(&mut self, evidence: Option<String>) -> Result<uuid::Uuid> {
+        let session = self
+            .native_session
+            .clone()
+            .context("Connect directly to Portflow first")?;
+        let portfolio = self
+            .portfolio
+            .id
+            .clone()
+            .context("Open your Portflow portfolio first")?;
+        let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
+        let ticket = uuid::Uuid::new_v4();
+        self.goal_ticket = Some(ticket);
+        self.goal_picker = None;
+        bridge.run_native(move |_| super::Event::GoalPicker {
+            ticket,
+            result: session.evidence_goals(&portfolio, evidence.as_deref()),
+        })?;
+        Ok(ticket)
+    }
+
+    pub fn edit_evidence(
+        &mut self,
+        collection: String,
+        evidence: String,
+        file: Option<Upload>,
+        goals: Option<Vec<u64>>,
+    ) -> Result<()> {
+        self.ensure_media(&collection)?;
+        ensure!(
+            self.portfolio
+                .evidence
+                .get(&collection)
+                .is_some_and(|list| list.entries.iter().any(|entry| entry.id == evidence)),
+            "Select evidence from this collection"
+        );
+        let session = self
+            .native_session
+            .clone()
+            .context("Connect directly to Portflow first")?;
+        let portfolio = self
+            .portfolio
+            .id
+            .clone()
+            .context("Open your Portflow portfolio first")?;
+        let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let request_id = id.clone();
+        bridge.run_native(move |cancelled| {
+            match session.update_evidence(&portfolio, &evidence, file, goals, cancelled) {
+                Ok(()) => super::Event::EvidenceEdited { request_id },
+                Err(reason) => super::Event::PortflowMediaError { request_id, reason },
+            }
+        })?;
+        self.media = Some(MediaOperation {
+            id,
+            collection,
+            upload: true,
+            since: Instant::now(),
+        });
+        Ok(())
+    }
     pub fn media_busy(&self) -> bool {
         self.media.is_some()
     }
 
-    pub fn upload(&mut self, collection: String, upload: Upload) -> Result<()> {
+    pub fn upload(&mut self, collection: String, upload: Upload, goals: Vec<u64>) -> Result<()> {
         self.ensure_media(&collection)?;
         let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let collection_title = self.collection_title(&collection)?.to_owned();
@@ -135,7 +261,7 @@ impl Connection {
             let target = collection.clone();
             let id = request_id.clone();
             bridge.run_native(move |cancelled| {
-                match session.upload(&portfolio, &target, upload, cancelled) {
+                match session.upload(&portfolio, &target, upload, &goals, cancelled) {
                     Ok(()) => super::Event::PortflowUploaded { request_id: id },
                     Err(reason) => super::Event::PortflowMediaError {
                         request_id: id,

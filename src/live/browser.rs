@@ -10,6 +10,18 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use uuid::Uuid;
 
+pub(super) fn quit_application(pid: u32) {
+    #[cfg(target_os = "macos")]
+    if let Ok(pid) = i32::try_from(pid)
+        && let Some(application) =
+            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+    {
+        let _ = application.terminate();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
+}
+
 pub(super) struct ManagedBrowser {
     executable: PathBuf,
     profile: PathBuf,

@@ -30,7 +30,10 @@ mod browser;
 mod media;
 mod native;
 
-pub use media::{Capture, MediaError, MediaResult, Upload};
+pub use media::{
+    Capture, GoalPicker, MediaError, MediaResult, OfficeSlide, PreviewDocument, PreviewSheet,
+    SlidePicture, SlideText, Upload,
+};
 use media::{Command, MediaOperation, PROTOCOL, UploadSlot};
 
 use browser::ManagedBrowser;
@@ -48,6 +51,15 @@ pub struct PortflowRecord {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
+    #[serde(skip)]
+    GoalPicker {
+        ticket: Uuid,
+        result: std::result::Result<GoalPicker, MediaError>,
+    },
+    #[serde(skip)]
+    EvidenceEdited {
+        request_id: String,
+    },
     LaunchPageOpened,
     Hello {
         #[serde(default)]
@@ -199,7 +211,8 @@ enum BrowserMode {
     EndingBackground(Instant),
     BrowserTab {
         monitor_exit: bool,
-        close_requested: bool,
+        close_at: Option<Instant>,
+        force_quit_at: Option<Instant>,
     },
 }
 
@@ -234,6 +247,8 @@ pub struct Connection {
     pub failed_evidence: Option<(String, EvidenceError)>,
     media: Option<MediaOperation>,
     pub media_result: Option<MediaResult>,
+    pub goal_picker: Option<(Uuid, std::result::Result<GoalPicker, MediaError>)>,
+    goal_ticket: Option<Uuid>,
     diagnostics: Vec<&'static str>,
     browser_closed: bool,
     native_session: Option<native::Session>,
@@ -332,21 +347,29 @@ impl Connection {
         self.connected() && (self.native_session.is_some() || !self.browser_closed)
     }
 
-    pub fn can_close_browser(&self) -> bool {
-        self.native_session.is_some() && self.can_show_browser()
-    }
-
     fn browser_tab_closed(&mut self) {
         if self.native_session.is_none() && self.native_probe.is_none() {
             self.stop();
             return;
         }
         self.browser_closed = true;
-        self.managed = None;
-        self.clear_requests();
-        if self.native_session.is_none() && self.media_busy() {
-            self.clear_media();
-            self.media_result = Some(MediaResult::Failed(MediaError::Session));
+        if !self.managed.as_ref().is_some_and(|session| {
+            matches!(
+                session.mode,
+                BrowserMode::BrowserTab {
+                    force_quit_at: Some(_),
+                    ..
+                }
+            )
+        }) {
+            self.managed = None;
+        }
+        if self.native_session.is_none() {
+            self.clear_requests();
+            if self.media_busy() {
+                self.clear_media();
+                self.media_result = Some(MediaResult::Failed(MediaError::Session));
+            }
         }
         self.record_connection_step("Portflow tab closed");
     }
@@ -413,7 +436,8 @@ impl Connection {
                 } else {
                     session.mode = BrowserMode::BrowserTab {
                         monitor_exit: !exited,
-                        close_requested: false,
+                        close_at: None,
+                        force_quit_at: None,
                     };
                 }
             }
@@ -457,15 +481,32 @@ impl Connection {
             | BrowserMode::Background
                 if exited =>
             {
+                self.managed = None;
                 self.browser_tab_closed();
             }
             BrowserMode::BrowserTab {
-                ref mut close_requested,
-                ..
-            } if ready_to_close && !*close_requested => {
-                if let Some(bridge) = &self.bridge {
-                    bridge.queue(Command::CloseSignInTab)?;
-                    *close_requested = true;
+                ref mut close_at,
+                ref mut force_quit_at,
+                monitor_exit,
+            } => {
+                let now = Instant::now();
+                if force_quit_at.is_some_and(|at| now >= at) {
+                    if monitor_exit && session.child.kill().is_ok() {
+                        let _ = session.child.wait();
+                    }
+                    self.managed = None;
+                    self.browser_tab_closed();
+                } else if ready_to_close && force_quit_at.is_none() {
+                    let close = *close_at.get_or_insert(now + Duration::from_secs(5));
+                    if now >= close {
+                        if let Some(bridge) = &self.bridge {
+                            bridge.queue(Command::CloseSignInTab)?;
+                        }
+                        if monitor_exit {
+                            browser::quit_application(session.child.id());
+                        }
+                        *force_quit_at = Some(now + Duration::from_secs(3));
+                    }
                 }
             }
             BrowserMode::Connecting(_) if exited => {
@@ -583,6 +624,21 @@ impl Connection {
             .and_then(|bridge| bridge.incoming.try_recv().ok())
         {
             match event {
+                Event::GoalPicker { ticket, result } => {
+                    if self.goal_ticket == Some(ticket) {
+                        self.goal_picker = Some((ticket, result));
+                    }
+                }
+                Event::EvidenceEdited { request_id }
+                    if self
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| media.id == request_id) =>
+                {
+                    let collection = self.media.take().unwrap().collection;
+                    self.clear_media();
+                    self.media_result = Some(MediaResult::Edited(collection));
+                }
                 Event::LaunchPageOpened => {
                     self.record_connection_step("Browser opened the sign-in page")
                 }

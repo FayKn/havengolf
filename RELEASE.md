@@ -1,7 +1,7 @@
-Upload and preview evidence with the sign-in tab closed.
+Close the sign-in browser and manage evidence from HavenGolf.
 
-- The dedicated sign-in tab closes automatically when the desktop session is ready.
-- Upload directly to a selected collection and preview images, text, and the first page of a PDF inside HavenGolf.
-- The Portflow credential stays in memory. Closing HavenGolf clears it.
+- The dedicated sign-in browser quits about five seconds after the desktop session is ready.
+- Browse all PDF pages, Excel worksheets, Word documents, and the first PowerPoint slide.
+- Upload a new Portflow evidence version and choose linked goals during upload or editing.
 
 The managed browser can reuse the profile from 0.0.10.
