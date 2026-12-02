@@ -40,12 +40,10 @@ enum Page {
     Connect,
     Updates,
     EvidencePreview,
-    EvidenceFeedback,
 }
 
 enum Action {
     CollectionFeedback,
-    EvidenceFeedback(String, String),
     UpdateChannel(update::Channel),
     SetPrimary(Option<PrimaryCollection>),
     PickUpload(String),
@@ -181,15 +179,7 @@ impl App {
     fn apply(&mut self, action: Action, ctx: &egui::Context) -> Result<()> {
         match action {
             Action::CollectionFeedback => {
-                let open =
-                    !self.feedback_panel.collection_open || self.feedback_panel.evidence.is_some();
-                self.set_feedback_panel_open(open);
-                ctx.request_repaint();
-            }
-            Action::EvidenceFeedback(id, title) => {
-                self.feedback_panel.evidence = Some((id, title));
-                self.preview = None;
-                self.page = Page::EvidenceFeedback;
+                self.set_feedback_panel_open(!self.feedback_panel.collection_open);
                 ctx.request_repaint();
             }
             Action::SetPrimary(primary) => {
@@ -207,7 +197,6 @@ impl App {
                     .preview(collection.clone(), evidence.clone(), 0, None)?;
                 self.thumbnails.refresh(evidence.clone());
                 self.page = Page::EvidencePreview;
-                self.feedback_panel.evidence = None;
                 self.preview = Some(Preview {
                     title,
                     collection,
@@ -258,7 +247,6 @@ impl App {
                     return Err(error);
                 }
                 self.selected_collection = None;
-                self.feedback_panel.evidence = None;
                 self.manual_setup = false;
                 self.managed_started = Some(std::time::Instant::now());
             }
@@ -267,7 +255,6 @@ impl App {
                 self.manual_setup = true;
                 self.live.start(ctx)?;
                 self.selected_collection = None;
-                self.feedback_panel.evidence = None;
                 self.page = Page::Connect;
                 self.search.clear();
                 self.copy_pairing(ctx)?;
@@ -283,9 +270,6 @@ impl App {
                 if self.page != Page::Portflow {
                     self.search.clear();
                     self.page = Page::Portflow;
-                }
-                if self.selected_collection.as_ref() != Some(&id) {
-                    self.feedback_panel.evidence = None;
                 }
                 self.selected_collection = Some(id.clone());
                 ctx.request_repaint();
@@ -317,7 +301,6 @@ impl App {
                 self.live.stop();
                 self.managed_started = None;
                 self.selected_collection = None;
-                self.feedback_panel.evidence = None;
                 self.message = None;
             }
             Action::ExportCompanion => {
@@ -332,7 +315,6 @@ impl App {
                 }
             }
             Action::Page(page) => {
-                self.feedback_panel.evidence = None;
                 self.preview = None;
                 self.page = page;
                 if self.message.as_ref().is_some_and(|(_, error)| !error) {
@@ -412,7 +394,6 @@ impl eframe::App for App {
                 };
                 if let Some(id) = preferred.or(default).map(|entry| entry.id.clone()) {
                     self.selected_collection = Some(id.clone());
-                    self.feedback_panel.evidence = None;
                     if !self.live.portfolio.evidence.contains_key(&id) {
                         let _ = self.live.load_evidence(id);
                     }
@@ -487,7 +468,7 @@ impl App {
             Page::Portflow => "portflow".into(),
             Page::Connect => "connection".into(),
             Page::Updates => "updates".into(),
-            Page::EvidencePreview | Page::EvidenceFeedback => self.evidence_key(),
+            Page::EvidencePreview => "evidence".into(),
         }
     }
 
@@ -537,17 +518,14 @@ impl App {
         if nav_button(
             ui,
             "Portfolio",
-            matches!(
-                self.page,
-                Page::Portflow | Page::EvidencePreview | Page::EvidenceFeedback
-            ),
+            matches!(self.page, Page::Portflow | Page::EvidencePreview),
         ) {
             *action = Some(Action::Page(Page::Portflow));
         }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, action: &mut Option<Action>, focus_search: bool) {
-        if matches!(self.page, Page::EvidencePreview | Page::EvidenceFeedback) {
+        if self.page == Page::EvidencePreview {
             return;
         }
         ui.horizontal(|ui| {
@@ -584,20 +562,6 @@ impl App {
             Page::Connect => self.connection(ui, action),
             Page::Updates => self.updates(ui, action),
             Page::EvidencePreview => self.evidence_preview_page(ui, action),
-            Page::EvidenceFeedback => self.evidence_feedback_page(ui, action),
-        }
-    }
-
-    fn evidence_key(&self) -> String {
-        match self.page {
-            Page::EvidenceFeedback => self.feedback_panel.evidence.as_ref().map_or_else(
-                || "evidence-feedback".into(),
-                |(id, _)| format!("feedback-{id}"),
-            ),
-            _ => self.preview.as_ref().map_or_else(
-                || "evidence-preview".into(),
-                |preview| format!("preview-{}", preview.evidence),
-            ),
         }
     }
 }

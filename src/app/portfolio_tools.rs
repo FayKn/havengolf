@@ -243,6 +243,11 @@ impl App {
                 }
                 live::MediaResult::Edited(collection, evidence) => {
                     self.linked_goals.invalidate(&evidence);
+                    if let Some(preview) = &mut self.preview
+                        && preview.evidence == evidence
+                    {
+                        preview.versions_ticket = self.live.load_versions(evidence.clone()).ok();
+                    }
                     self.thumbnails.refresh(evidence);
                     self.message = Some(("Evidence updated in Portflow.".into(), false));
                     let _ = self.live.load_evidence(collection);
@@ -287,7 +292,9 @@ impl App {
                     }
                 }
                 live::MediaResult::Failed(reason) => {
-                    if let Some(preview) = &mut self.preview {
+                    if let Some(preview) = &mut self.preview
+                        && preview.content.is_none()
+                    {
                         preview.content = Some(Err(reason.message().into()));
                     } else {
                         self.message = Some((reason.message().into(), true));
@@ -468,32 +475,23 @@ impl App {
         id: &str,
         title: &str,
     ) {
-        use egui_phosphor::regular::{ARROW_LEFT, CHAT_CIRCLE, EYE};
+        use egui_phosphor::regular::{ARROW_LEFT, PENCIL_SIMPLE};
         ui.horizontal_wrapped(|ui| {
             trigger(
                 ui.button(format!("{ARROW_LEFT}  Portfolio")),
                 action,
                 || Action::Page(Page::Portflow),
             );
-            let preview = self.page == Page::EvidencePreview;
             if let Some(collection) = &self.selected_collection {
                 trigger(
                     ui.add_enabled(
-                        !preview && !self.live.media_busy(),
-                        egui::Button::new(format!("{EYE}  Preview")),
+                        self.live.can_edit_evidence() && !self.live.media_busy(),
+                        egui::Button::new(format!("{PENCIL_SIMPLE}  Edit evidence")),
                     ),
                     action,
-                    || Action::PreviewEvidence(collection.clone(), id.to_owned()),
+                    || Action::EditEvidence(collection.clone(), id.to_owned()),
                 );
             }
-            trigger(
-                ui.add_enabled(
-                    preview,
-                    egui::Button::new(format!("{CHAT_CIRCLE}  Feedback")),
-                ),
-                action,
-                || Action::EvidenceFeedback(id.to_owned(), title.to_owned()),
-            );
         });
         ui.label(editorial(title, 37.0));
     }

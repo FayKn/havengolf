@@ -118,9 +118,7 @@ impl App {
         let matches = |value: &str| value.to_lowercase().contains(&query);
         let mut details = |ui: &mut Ui, current_action: &mut Option<Action>| {
             card(ui, SURFACE, |ui| {
-                use egui_phosphor::regular::{
-                    ARROW_CLOCKWISE, CHAT_CIRCLE, EYE, PENCIL_SIMPLE, UPLOAD_SIMPLE,
-                };
+                use egui_phosphor::regular::{ARROW_CLOCKWISE, CHAT_CIRCLE, UPLOAD_SIMPLE};
                 let evidence = portfolio.evidence.get(&selected.id);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(editorial(&selected.title, 38.0));
@@ -143,8 +141,7 @@ impl App {
                     );
                     trigger(
                         ui.selectable_label(
-                            self.feedback_panel.collection_open
-                                && self.feedback_panel.evidence.is_none(),
+                            self.feedback_panel.collection_open,
                             format!("{CHAT_CIRCLE}  Collection feedback"),
                         ),
                         current_action,
@@ -173,77 +170,72 @@ impl App {
                         muted(ui, format!("{} evidence items", list.entries.len()));
                     }
                     let collection_matches = matches(&selected.title);
-                    let results: Vec<_> = list
-                        .entries
-                        .iter()
-                        .filter(|item| {
-                            collection_matches || matches(&item.title) || matches(&item.format)
-                        })
-                        .collect();
-                    if results.is_empty() && !list.entries.is_empty() {
-                        muted(ui, "No evidence matches your filter.");
-                    }
-                    for item in results {
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            let compact = ui.available_width() < 435.0;
-                            self.thumbnails.show(ui, &self.live, item);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                trigger(
-                                    ui.add(egui::Button::new(CHAT_CIRCLE))
-                                        .on_hover_text("Evidence feedback"),
-                                    current_action,
-                                    || {
-                                        Action::EvidenceFeedback(
-                                            item.id.clone(),
-                                            item.title.clone(),
-                                        )
-                                    },
-                                );
-                                trigger(
-                                    ui.add_enabled(
-                                        self.live.can_edit_evidence() && !self.live.media_busy(),
-                                        egui::Button::new(if compact {
-                                            PENCIL_SIMPLE.to_owned()
-                                        } else {
-                                            format!("{PENCIL_SIMPLE}  Edit")
-                                        }),
+                    let mut checking_goals = false;
+                    let mut found = false;
+                    for item in &list.entries {
+                        let found_in_metadata =
+                            collection_matches || matches(&item.title) || matches(&item.format);
+                        if !found_in_metadata {
+                            checking_goals |= self.linked_goals.load(&self.live, item);
+                            if !self
+                                .linked_goals
+                                .names(item)
+                                .is_some_and(|goals| goals.iter().any(|name| matches(name)))
+                            {
+                                continue;
+                            }
+                        }
+                        found = true;
+                        ui.push_id(&item.id, |ui| {
+                            let row = Frame::new()
+                                .fill(PAPER)
+                                .stroke(Stroke::new(1.0_f32, LINE))
+                                .corner_radius(6)
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        self.thumbnails.show(ui, &self.live, item);
+                                        ui.vertical(|ui| {
+                                            ui.add(
+                                                egui::Label::new(display(&item.title, 16.0))
+                                                    .truncate(),
+                                            )
+                                            .on_hover_text(&item.title);
+                                            self.linked_goals.show(ui, &self.live, item);
+                                        });
+                                    });
+                                });
+                            if !self.live.media_busy() && self.live.media_available() {
+                                let response = row
+                                    .response
+                                    .interact(egui::Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        &item.title,
                                     )
-                                    .on_hover_text("Edit evidence"),
-                                    current_action,
-                                    || Action::EditEvidence(selected.id.clone(), item.id.clone()),
-                                );
-                                trigger(
-                                    ui.add_enabled(
-                                        !self.live.media_busy() && self.live.media_available(),
-                                        egui::Button::new(if compact {
-                                            EYE.to_owned()
-                                        } else {
-                                            format!("{EYE}  Preview")
-                                        }),
-                                    )
-                                    .on_hover_text("Preview evidence"),
-                                    current_action,
-                                    || {
-                                        Action::PreviewEvidence(
-                                            selected.id.clone(),
-                                            item.id.clone(),
-                                        )
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), 40.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(display(&item.title, 16.0)).truncate(),
-                                        )
-                                        .on_hover_text(&item.title);
-                                        self.linked_goals.show(ui, &self.live, item);
-                                    },
-                                );
-                            });
+                                });
+                                if response.hovered() || response.has_focus() {
+                                    ui.painter().rect_stroke(
+                                        response.rect,
+                                        6,
+                                        Stroke::new(1.0_f32, ACCENT),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                trigger(response, current_action, || {
+                                    Action::PreviewEvidence(selected.id.clone(), item.id.clone())
+                                });
+                            }
                         });
+                    }
+                    if checking_goals {
+                        muted(ui, "Checking linked goals…");
+                    } else if !found && !list.entries.is_empty() {
+                        muted(ui, "No evidence matches your filter.");
                     }
                 }
             });

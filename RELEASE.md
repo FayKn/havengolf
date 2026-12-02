@@ -1,6 +1,5 @@
-Evidence preview and feedback are now dedicated pages.
+Click an evidence card to open its preview and feedback side by side.
 
-- See linked goals in the evidence list, including badges matched to HU’s LEF skills.
-- Evidence lists and viewed attachments are cached locally for up to seven days. The preview keeps the cached revision visible while checking Portflow. Choose **Use latest version** when a newer revision is available.
-- Scroll through PDFs or move between pages with the arrow keys. Press **/** to focus evidence search.
-- Feedback recipients use the full available width. The local drafts feature has been removed.
+- Drag the divider to resize feedback. Replies open automatically, including nested replies.
+- Search evidence titles and linked goals. The LEF badge for **Kwalitatief product maken** now shows a microscope.
+- **Edit evidence** is available from the evidence page.

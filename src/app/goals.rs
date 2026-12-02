@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use egui_phosphor::regular::{
-    BOOK_OPEN, CALENDAR, CHAT_CIRCLE_TEXT, COMPASS, HANDSHAKE, LIGHTBULB, MAGNIFYING_GLASS, TARGET,
-    USER, WARNING_CIRCLE, WRENCH,
+    BOOK_OPEN, CALENDAR, CHALKBOARD_TEACHER, COMPASS, HANDSHAKE, HEAD_CIRCUIT, MICROSCOPE,
+    PERSON_ARMS_SPREAD, PERSON_SIMPLE_RUN, TARGET, WARNING_CIRCLE,
 };
 use uuid::Uuid;
 
@@ -40,22 +40,34 @@ impl LinkedGoals {
         self.pending.retain(|_, pending| pending != id);
     }
 
+    pub fn names<'a>(&'a self, item: &'a live::PortflowRecord) -> Option<&'a [String]> {
+        self.results
+            .get(&item.id)
+            .or(item.goals.as_ref())
+            .map(Vec::as_slice)
+    }
+
+    pub fn load(&mut self, live: &live::Connection, item: &live::PortflowRecord) -> bool {
+        if self.scope.is_none() || self.names(item).is_some() {
+            return false;
+        }
+        if self.pending.len() < 3 && !self.pending.values().any(|id| id == &item.id) {
+            if let Ok(ticket) = live.load_linked_goals(item.id.clone()) {
+                self.pending.insert(ticket, item.id.clone());
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn show(&mut self, ui: &mut Ui, live: &live::Connection, item: &live::PortflowRecord) {
         if !ui.is_rect_visible(ui.available_rect_before_wrap()) {
             return;
         }
-        let names = match self.results.get(&item.id).or(item.goals.as_ref()) {
-            Some(names) => names,
-            None => {
-                if self.pending.len() < 3
-                    && !self.pending.values().any(|id| id == &item.id)
-                    && self.scope.is_some()
-                    && let Ok(ticket) = live.load_linked_goals(item.id.clone())
-                {
-                    self.pending.insert(ticket, item.id.clone());
-                }
-                return;
-            }
+        let Some(names) = self.names(item) else {
+            self.load(live, item);
+            return;
         };
         if names.is_empty() {
             return;
@@ -141,11 +153,11 @@ const LEF_SKILLS: &[(&str, &str, Color32)] = &[
     ("overzicht creëren", COMPASS, PRODUCT),
     ("kritisch oordelen", WARNING_CIRCLE, PRODUCT),
     ("juiste kennis ontwikkelen", BOOK_OPEN, PRODUCT),
-    ("kwalitatief product maken", WRENCH, PRODUCT),
-    ("flexibel opstellen", USER, PERSONAL),
-    ("pro-actief handelen", LIGHTBULB, PERSONAL),
-    ("reflecteren", MAGNIFYING_GLASS, PERSONAL),
+    ("kwalitatief product maken", MICROSCOPE, PRODUCT),
+    ("flexibel opstellen", PERSON_ARMS_SPREAD, PERSONAL),
+    ("pro-actief handelen", PERSON_SIMPLE_RUN, PERSONAL),
+    ("reflecteren", HEAD_CIRCUIT, PERSONAL),
     ("plannen", CALENDAR, SOCIAL),
-    ("boodschap delen", CHAT_CIRCLE_TEXT, SOCIAL),
+    ("boodschap delen", CHALKBOARD_TEACHER, SOCIAL),
     ("samenwerken", HANDSHAKE, SOCIAL),
 ];

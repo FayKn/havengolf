@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use eframe::egui;
 use egui_phosphor::regular::{ARROW_CLOCKWISE, CHAT_CIRCLE, PAPER_PLANE_TILT, X};
@@ -14,10 +14,11 @@ use crate::live::{
 #[derive(Default)]
 pub(super) struct FeedbackPanel {
     pub collection_open: bool,
-    pub evidence: Option<(String, String)>,
     context: Option<(String, FeedbackTarget)>,
     entries: Option<Vec<FeedbackEntry>>,
     replies: BTreeMap<String, Vec<FeedbackEntry>>,
+    reply_queue: VecDeque<String>,
+    queued_replies: BTreeSet<String>,
     pending: Option<(Uuid, Operation)>,
     draft: Option<Draft>,
     notice: Option<(String, bool)>,
@@ -65,6 +66,8 @@ impl FeedbackPanel {
             self.pending = None;
             self.entries = None;
             self.replies.clear();
+            self.reply_queue.clear();
+            self.queued_replies.clear();
             self.draft = None;
             self.notice = None;
             self.perform(live, FeedbackCommand::Read);
@@ -83,10 +86,14 @@ impl FeedbackPanel {
         let (_, operation) = self.pending.take().unwrap();
         match (operation, result) {
             (Operation::Read, Ok(FeedbackResult::Entries(entries))) => {
-                self.entries = Some(entries);
                 self.replies.clear();
+                self.reply_queue.clear();
+                self.queued_replies.clear();
+                self.queue_replies(&entries);
+                self.entries = Some(entries);
             }
             (Operation::Replies(id), Ok(FeedbackResult::Entries(entries))) => {
+                self.queue_replies(&entries);
                 self.replies.insert(id, entries);
             }
             (Operation::Recipients, Ok(FeedbackResult::Recipients(mut recipients))) => {
@@ -110,6 +117,19 @@ impl FeedbackPanel {
             }
             _ => {}
         }
+        if self.pending.is_none()
+            && let Some(id) = self.reply_queue.pop_front()
+        {
+            self.perform(live, FeedbackCommand::Replies(id));
+        }
+    }
+
+    fn queue_replies(&mut self, entries: &[FeedbackEntry]) {
+        for entry in entries {
+            if entry.replies > 0 && self.queued_replies.insert(entry.id.clone()) {
+                self.reply_queue.push_back(entry.id.clone());
+            }
+        }
     }
 }
 
@@ -130,45 +150,54 @@ impl App {
 
     pub(super) fn set_feedback_panel_open(&mut self, open: bool) {
         self.feedback_panel.collection_open = open;
-        self.feedback_panel.evidence = None;
         if let Some(path) = self.feedback_panel_path() {
             let _ = super::write_atomic(&path, if open { b"true" } else { b"false" });
         }
     }
 
     pub(super) fn update_feedback(&mut self) {
-        let context = (matches!(
-            self.page,
-            super::Page::Portflow | super::Page::EvidenceFeedback
-        ) && self.live.feedback_available())
-        .then(|| {
-            let key = self.live.thumbnail_scope()?;
-            let collection = self.selected_collection.as_ref()?;
-            let target = if let Some((id, _)) = &self.feedback_panel.evidence {
-                FeedbackTarget::Evidence(id.clone())
-            } else if self.feedback_panel.collection_open {
-                FeedbackTarget::Collection(collection.clone())
-            } else {
-                return None;
-            };
-            Some((key, target))
-        })
-        .flatten();
+        let context = self
+            .live
+            .feedback_available()
+            .then(|| {
+                let key = self.live.thumbnail_scope()?;
+                let target = match self.page {
+                    super::Page::EvidencePreview => {
+                        FeedbackTarget::Evidence(self.preview.as_ref()?.evidence.clone())
+                    }
+                    super::Page::Portflow if self.feedback_panel.collection_open => {
+                        FeedbackTarget::Collection(self.selected_collection.clone()?)
+                    }
+                    _ => return None,
+                };
+                Some((key, target))
+            })
+            .flatten();
         self.feedback_panel.update(&mut self.live, context);
     }
 
     pub(super) fn show_feedback_panel(&mut self, ctx: &egui::Context, enabled: bool) {
-        if self.page != super::Page::Portflow
-            || !self.live.connected()
-            || !(self.feedback_panel.collection_open || self.feedback_panel.evidence.is_some())
+        let evidence = self.page == super::Page::EvidencePreview;
+        if !self.live.connected()
+            || !(evidence
+                || self.page == super::Page::Portflow && self.feedback_panel.collection_open)
         {
             return;
         }
-        let panel_width = (ctx.screen_rect().width() * 0.30).clamp(240.0, 360.0);
+        let window_width = ctx.screen_rect().width();
+        let panel_width = (window_width * 0.30).clamp(240.0, 360.0);
         let mut close = false;
-        egui::SidePanel::right("portflow feedback")
-            .exact_width(panel_width)
-            .resizable(false)
+        let panel = if evidence {
+            egui::SidePanel::right("evidence feedback")
+                .default_width(panel_width)
+                .width_range(220.0..=(window_width - 465.0).max(220.0))
+                .resizable(true)
+        } else {
+            egui::SidePanel::right("collection feedback")
+                .exact_width(panel_width)
+                .resizable(false)
+        };
+        panel
             .frame(
                 egui::Frame::new()
                     .fill(SURFACE)
@@ -177,24 +206,36 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui.button(X).on_hover_text("Close feedback").clicked();
-                            ui.add(
-                                egui::Label::new(editorial("Collection feedback", 30.0)).truncate(),
+                    if evidence {
+                        ui.label(editorial("Evidence feedback", 30.0));
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    close = ui
+                                        .add_enabled(
+                                            !self.feedback_panel.sending(),
+                                            egui::Button::new(X),
+                                        )
+                                        .on_hover_text("Close feedback")
+                                        .clicked();
+                                    ui.add(
+                                        egui::Label::new(editorial("Collection feedback", 30.0))
+                                            .truncate(),
+                                    );
+                                },
                             );
                         });
-                    });
-                    if let Some(collection) = self
-                        .live
-                        .portfolio
-                        .collection_records()
-                        .into_iter()
-                        .find(|collection| {
-                            Some(&collection.id) == self.selected_collection.as_ref()
-                        })
-                    {
-                        muted(ui, &collection.title);
+                        if let Some(collection) =
+                            self.live.portfolio.collection_records().into_iter().find(
+                                |collection| {
+                                    Some(&collection.id) == self.selected_collection.as_ref()
+                                },
+                            )
+                        {
+                            muted(ui, &collection.title);
+                        }
                     }
                     ui.separator();
                     self.feedback_panel.show(ui, &mut self.live);
@@ -204,20 +245,6 @@ impl App {
             self.set_feedback_panel_open(false);
             ctx.request_repaint();
         }
-    }
-
-    pub(super) fn evidence_feedback_page(
-        &mut self,
-        ui: &mut egui::Ui,
-        action: &mut Option<super::Action>,
-    ) {
-        let Some((id, title)) = self.feedback_panel.evidence.clone() else {
-            return;
-        };
-        self.evidence_header(ui, action, &id, &title);
-        super::card(ui, SURFACE, |ui| {
-            self.feedback_panel.show(ui, &mut self.live)
-        });
     }
 }
 
@@ -262,7 +289,9 @@ impl FeedbackPanel {
         egui::ScrollArea::vertical()
             .id_salt((
                 "feedback content",
-                panel.evidence.as_ref().map(|(id, _)| id),
+                panel.context.as_ref().map(|(_, target)| match target {
+                    FeedbackTarget::Evidence(id) | FeedbackTarget::Collection(id) => id,
+                }),
             ))
             .show(ui, |ui| {
                 if let Some(draft) = panel.draft.as_mut() {
@@ -282,29 +311,7 @@ impl FeedbackPanel {
                     }
                     for entry in entries {
                         ui.push_id(&entry.id, |ui| {
-                            feedback_entry(ui, entry);
-                            if let Some(replies) = panel.replies.get(&entry.id) {
-                                ui.indent("feedback replies", |ui| {
-                                    if replies.is_empty() {
-                                        muted(ui, "No replies yet.");
-                                    }
-                                    for reply in replies {
-                                        feedback_entry(ui, reply);
-                                    }
-                                });
-                            } else if entry.replies > 0
-                                && ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(format!(
-                                            "View replies ({})",
-                                            entry.replies
-                                        )),
-                                    )
-                                    .clicked()
-                            {
-                                command = Some(FeedbackCommand::Replies(entry.id.clone()));
-                            }
+                            feedback_thread(ui, entry, &panel.replies, 0);
                             ui.separator();
                         });
                     }
@@ -312,6 +319,24 @@ impl FeedbackPanel {
             });
         if let Some(command) = command {
             panel.perform(live, command);
+        }
+    }
+}
+
+fn feedback_thread(
+    ui: &mut egui::Ui,
+    entry: &FeedbackEntry,
+    replies: &BTreeMap<String, Vec<FeedbackEntry>>,
+    depth: usize,
+) {
+    feedback_entry(ui, entry);
+    if depth < 8
+        && let Some(children) = replies.get(&entry.id)
+    {
+        for child in children {
+            ui.indent(&child.id, |ui| {
+                feedback_thread(ui, child, replies, depth + 1)
+            });
         }
     }
 }
