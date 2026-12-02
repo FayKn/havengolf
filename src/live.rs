@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     net::{Ipv4Addr, TcpListener},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -27,6 +27,7 @@ use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 mod browser;
+mod cache;
 mod feedback;
 mod media;
 mod native;
@@ -34,7 +35,7 @@ mod native;
 pub use feedback::{FeedbackCommand, FeedbackEntry, FeedbackError, FeedbackResult, FeedbackTarget};
 pub use media::{
     Capture, GoalPicker, MediaError, MediaResult, OfficeSlide, PreviewDocument, PreviewSheet,
-    SlidePicture, SlideText, Upload,
+    SlidePicture, SlideText, Upload, VersionOptions,
 };
 use media::{Command, MediaOperation, PROTOCOL, UploadSlot};
 type ThumbnailResult = std::result::Result<Option<image::RgbaImage>, MediaError>;
@@ -42,18 +43,32 @@ type ThumbnailResult = std::result::Result<Option<image::RgbaImage>, MediaError>
 use browser::ManagedBrowser;
 
 pub const HU_LAUNCH: &str = "https://canvas.hu.nl/accounts/1/external_tools/1134";
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortflowRecord {
     pub id: String,
     pub title: String,
     #[serde(default)]
     pub format: String,
+    #[serde(default)]
+    pub goals: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
+    #[serde(skip)]
+    LinkedGoals {
+        ticket: Uuid,
+        result: std::result::Result<Vec<String>, MediaError>,
+    },
+
+    #[serde(skip)]
+    Versions {
+        ticket: Uuid,
+        result: std::result::Result<VersionOptions, MediaError>,
+    },
+
     #[serde(skip)]
     Thumbnail {
         ticket: Uuid,
@@ -171,6 +186,7 @@ struct EvidenceRequest {
     request_id: String,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct EvidenceList {
     pub entries: Vec<PortflowRecord>,
     pub partial: bool,
@@ -252,6 +268,7 @@ impl Drop for BrowserSession {
 #[derive(Default)]
 pub struct Connection {
     bridge: Option<Bridge>,
+    pub cache_directory: Option<PathBuf>,
     managed: Option<BrowserSession>,
     pub browser_error: Option<String>,
     pub paired: bool,
@@ -261,6 +278,10 @@ pub struct Connection {
     pub failed_evidence: Option<(String, EvidenceError)>,
     media: Option<MediaOperation>,
     pub media_result: Option<MediaResult>,
+    pub linked_goals: Vec<(Uuid, std::result::Result<Vec<String>, MediaError>)>,
+    version_ticket: Option<Uuid>,
+    pub versions: Option<(Uuid, std::result::Result<VersionOptions, MediaError>)>,
+
     pub thumbnail: Option<(Uuid, ThumbnailResult)>,
     pub feedback: Option<(Uuid, std::result::Result<FeedbackResult, FeedbackError>)>,
     feedback_ticket: Option<Uuid>,
@@ -326,6 +347,7 @@ impl Connection {
     pub fn stop(&mut self) {
         *self = Self {
             diagnostics: std::mem::take(&mut self.diagnostics),
+            cache_directory: self.cache_directory.take(),
             ..Self::default()
         };
     }
@@ -534,6 +556,11 @@ impl Connection {
         Ok(())
     }
 
+    fn cache(&self, kind: &str, id: &str) -> Option<cache::Cache> {
+        let root = self.cache_directory.as_ref()?;
+        Some(cache::Cache::new(root, &self.thumbnail_scope()?, kind, id))
+    }
+
     pub fn load_evidence(&mut self, id: String) -> Result<()> {
         let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let portfolio_id = self
@@ -558,8 +585,20 @@ impl Connection {
             request_id: request_id.clone(),
         };
         if let Some(session) = self.native_session.clone() {
+            let cache = self.cache("collection", &id);
+            if let Some(cache) = &cache
+                && !self.portfolio.evidence.contains_key(&id)
+                && let Some(entries) = cache.read_json("list.json")
+            {
+                self.portfolio.evidence.insert(id.clone(), entries);
+            }
             bridge.run_native(move |cancelled| {
                 let result = session.evidence(&request, cancelled);
+                if let (Ok(list), Some(cache)) = (&result, &cache)
+                    && !list.partial
+                {
+                    cache.write_json("list.json", list);
+                }
                 Event::NativeEvidence { request, result }
             })?;
         } else {
@@ -641,6 +680,10 @@ impl Connection {
             .and_then(|bridge| bridge.incoming.try_recv().ok())
         {
             match event {
+                Event::LinkedGoals { ticket, result } => self.linked_goals.push((ticket, result)),
+                Event::Versions { ticket, result } if Some(ticket) == self.version_ticket => {
+                    self.versions = Some((ticket, result))
+                }
                 Event::Thumbnail { ticket, result } => self.thumbnail = Some((ticket, result)),
                 Event::Feedback { ticket, result } if self.feedback_ticket == Some(ticket) => {
                     self.feedback = Some((ticket, result));

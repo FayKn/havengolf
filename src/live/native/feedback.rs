@@ -82,7 +82,7 @@ impl Session {
                     .or(user.get("data"))
                     .unwrap_or(&user);
                 let mut payload = json!({
-                    "text": question.lines().map(|line| format!("<p>{}</p>", crate::export::escape(line))).collect::<String>(),
+                    "text": question.lines().map(|line| format!("<p>{}</p>", crate::html::escape(line))).collect::<String>(),
                     "feedback_recipient_ids": people,
                     "attachments": [],
                     "goal_ids": [],

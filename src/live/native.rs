@@ -392,7 +392,32 @@ fn evidence_record(row: &Value) -> Option<PortflowRecord> {
     .chars()
     .take(55)
     .collect();
-    Some(PortflowRecord { id, title, format })
+    let goals = ["goals", "linkedGoals", "linked_goals"]
+        .into_iter()
+        .find_map(|key| {
+            attrs
+                .get(key)
+                .and_then(Value::as_array)
+                .or_else(|| version.get(key)?.as_array())
+        })
+        .and_then(|goals| {
+            goals
+                .iter()
+                .map(|goal| {
+                    let goal = goal.get("goal").unwrap_or(goal);
+                    let name = goal
+                        .as_str()
+                        .or_else(|| goal.get("name").or(goal.get("title"))?.as_str())?;
+                    Some(name.chars().take(200).collect())
+                })
+                .collect()
+        });
+    Some(PortflowRecord {
+        id,
+        title,
+        format,
+        goals,
+    })
 }
 
 #[cfg(test)]

@@ -30,9 +30,7 @@ impl Thumbnails {
         if self.scope != scope {
             *self = Self {
                 scope,
-                directory: data
-                    .and_then(Path::parent)
-                    .map(|p| p.join("evidence-thumbnails")),
+                directory: data.map(|p| p.join("evidence-thumbnails")),
                 ..Self::default()
             };
         }

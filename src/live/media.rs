@@ -118,6 +118,8 @@ impl MediaError {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Capture {
+    #[serde(skip)]
+    pub version: Option<String>,
     pub text: String,
     pub image: Option<String>,
     #[serde(skip)]
@@ -179,6 +181,11 @@ pub enum MediaResult {
     Edited(String, String),
     Preview(Capture),
     Failed(MediaError),
+}
+
+pub struct VersionOptions {
+    pub latest: String,
+    pub choices: Vec<(String, String)>,
 }
 
 pub struct GoalPicker {
@@ -278,9 +285,10 @@ impl Connection {
             .context("Open your Portflow portfolio first")?;
         let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let ticket = uuid::Uuid::new_v4();
+        let cache = self.cache("evidence", &evidence);
         bridge.run_native(move |cancelled| super::Event::Thumbnail {
             ticket,
-            result: session.thumbnail(&portfolio, &evidence, cancelled),
+            result: session.thumbnail(&portfolio, &evidence, cancelled, cache.as_ref()),
         })?;
         Ok(ticket)
     }
@@ -354,11 +362,52 @@ impl Connection {
         Ok(())
     }
 
+    pub fn load_linked_goals(&self, evidence: String) -> Result<uuid::Uuid> {
+        let session = self
+            .native_session
+            .clone()
+            .context("Connect directly to Portflow first")?;
+        let portfolio = self
+            .portfolio
+            .id
+            .clone()
+            .context("Open your Portflow portfolio first")?;
+        let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
+        let ticket = uuid::Uuid::new_v4();
+        bridge.run_native(move |_| super::Event::LinkedGoals {
+            ticket,
+            result: session.linked_goals(&portfolio, &evidence),
+        })?;
+        Ok(ticket)
+    }
+
+    pub fn load_versions(&mut self, evidence: String) -> Result<uuid::Uuid> {
+        let session = self
+            .native_session
+            .clone()
+            .context("Connect directly to Portflow first")?;
+        let portfolio = self
+            .portfolio
+            .id
+            .clone()
+            .context("Open your Portflow portfolio first")?;
+        let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
+        let ticket = uuid::Uuid::new_v4();
+        bridge.run_native(move |_| super::Event::Versions {
+            ticket,
+            result: session.versions(&portfolio, &evidence),
+        })?;
+        self.version_ticket = Some(ticket);
+        self.versions = None;
+        Ok(ticket)
+    }
+
     pub fn preview(
         &mut self,
         collection: String,
         evidence: String,
         attachment: usize,
+        version: Option<String>,
     ) -> Result<String> {
         self.ensure_media(&collection)?;
         let collection_title = self.collection_title(&collection)?.to_owned();
@@ -379,8 +428,15 @@ impl Connection {
                 .clone()
                 .context("Open your Portflow portfolio first")?;
             let id = request_id.clone();
+            let cache = self.cache("evidence", &evidence);
             bridge.run_native(move |_| {
-                match session.preview(&portfolio, &evidence, attachment) {
+                match session.preview(
+                    &portfolio,
+                    &evidence,
+                    attachment,
+                    version.as_deref(),
+                    cache.as_ref(),
+                ) {
                     Ok(capture) => super::Event::PortflowPreview {
                         request_id: id,
                         capture,

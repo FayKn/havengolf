@@ -2,23 +2,6 @@ use eframe::egui::{self, Align, Layout};
 
 use super::*;
 
-impl Page {
-    pub(super) fn is_live(self) -> bool {
-        matches!(
-            self,
-            Self::Preferences | Self::Portflow | Self::Connect | Self::Updates
-        )
-    }
-
-    pub(super) fn is_preferences(self) -> bool {
-        matches!(self, Self::Preferences | Self::Connect | Self::Updates)
-    }
-
-    pub(super) fn searchable(self) -> bool {
-        !self.is_preferences()
-    }
-}
-
 impl App {
     pub(super) fn copy_pairing(&mut self, ctx: &egui::Context) -> Result<()> {
         let address = self.live.address().context("Start a connection first")?;
@@ -256,14 +239,7 @@ impl App {
                                             egui::Label::new(display(&item.title, 16.0)).truncate(),
                                         )
                                         .on_hover_text(&item.title);
-                                        if !item.format.is_empty() {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&item.format).color(MUTED),
-                                                )
-                                                .truncate(),
-                                            );
-                                        }
+                                        self.linked_goals.show(ui, &self.live, item);
                                     },
                                 );
                             });

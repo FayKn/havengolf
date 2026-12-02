@@ -329,6 +329,27 @@ impl Session {
         Ok(super::super::GoalPicker { choices, selected })
     }
 
+    pub(in crate::live) fn linked_goals(
+        &self,
+        portfolio: &str,
+        evidence: &str,
+    ) -> Result<Vec<String>, MediaError> {
+        if !identifier(portfolio) || !identifier(evidence) {
+            return Err(MediaError::Collection);
+        }
+        let client = Self::client().map_err(|_| MediaError::Goals)?;
+        let base = format!("/api/v1/portfolios/{portfolio}/evidence/{evidence}");
+        let mut goals = self.goal_list(&client, &format!("{base}/goals"))?;
+        if let Ok(sub_goals) = self.goal_list(&client, &format!("{base}/sub-goals")) {
+            goals.extend(sub_goals);
+        }
+        Ok(goals
+            .into_iter()
+            .map(|(_, name)| name)
+            .filter(|name| !name.is_empty())
+            .collect())
+    }
+
     fn goal_list(&self, client: &Client, path: &str) -> Result<Vec<(u64, String)>, MediaError> {
         let mut url = self.origin.join(path).map_err(|_| MediaError::Goals)?;
         let mut result = Vec::new();
@@ -374,9 +395,24 @@ impl Session {
         portfolio: &str,
         evidence: &str,
         attachment: usize,
+        requested: Option<&str>,
+        cache: Option<&crate::live::cache::Cache>,
     ) -> Result<Capture, MediaError> {
         let client = Self::client().map_err(|_| MediaError::Preview)?;
-        let version = self.latest_version(&client, portfolio, evidence)?;
+        let cached_id = cache.and_then(|cache| cache.read_json::<String>("current.json"));
+        let selected = requested
+            .or(cached_id.as_deref())
+            .filter(|id| identifier(id));
+        let cached = selected.and_then(|id| cache?.read_json::<Value>(&format!("{id}.json")));
+        let version = match (cached, selected, requested) {
+            (Some(version), _, _) => version,
+            (None, Some(id), Some(_)) => self.get_version(
+                &client,
+                &format!("/api/v1/portfolios/{portfolio}/evidence-versions/{id}"),
+            )?,
+            _ => self.latest_version(&client, portfolio, evidence)?,
+        };
+        let version_id = version.get("id").and_then(lookup_id);
         let files = version
             .get("files")
             .and_then(Value::as_array)
@@ -404,12 +440,81 @@ impl Session {
                     })
             })
             .collect();
+        let source_key = version_id
+            .as_ref()
+            .map(|id| format!("{id}-{attachment}.bin"));
         let mut capture = match files.get(attachment) {
-            Some(file) => self.preview_attachment(&client, portfolio, file, false)?,
+            Some(file) => self.preview_attachment(
+                &client,
+                portfolio,
+                file,
+                false,
+                cache.zip(source_key.as_deref()),
+            )?,
             None => Capture::default(),
         };
+        if let (Some(cache), Some(id)) = (cache, &version_id) {
+            cache.write_json(&format!("{id}.json"), &version);
+            cache.write_json("current.json", id);
+        }
+        capture.version = version_id;
         capture.attachments = attachments;
         Ok(capture)
+    }
+
+    pub(in crate::live) fn versions(
+        &self,
+        portfolio: &str,
+        evidence: &str,
+    ) -> Result<crate::live::VersionOptions, MediaError> {
+        if !identifier(portfolio) || !identifier(evidence) {
+            return Err(MediaError::Preview);
+        }
+        let client = Self::client().map_err(|_| MediaError::Preview)?;
+        let latest = self.latest_version(&client, portfolio, evidence)?;
+        let latest = latest
+            .get("id")
+            .and_then(lookup_id)
+            .ok_or(MediaError::Preview)?;
+        let path = format!("/api/v1/portfolios/{portfolio}/evidence/{evidence}/versions");
+        let mut url = self.origin.join(&path).map_err(|_| MediaError::Preview)?;
+        url.set_query(Some("page=1"));
+        let mut choices = Vec::new();
+        for page in 1..=24 {
+            let Ok((body, link)) = self.get(&client, url.clone()) else {
+                break;
+            };
+            let data = body.get("data").unwrap_or(&body);
+            let Some(rows) = data.as_array().or_else(|| {
+                ["items", "versions", "value"]
+                    .iter()
+                    .find_map(|key| data.get(key)?.as_array())
+            }) else {
+                break;
+            };
+            choices.extend(rows.iter().filter_map(|row| {
+                let row = row
+                    .get("evidence_version")
+                    .or(row.get("evidenceVersion"))
+                    .unwrap_or(row);
+                let id = row.get("id").and_then(lookup_id)?;
+                let number = ["version_number", "versionNumber", "number", "version"]
+                    .into_iter()
+                    .find_map(|key| row.get(key).and_then(lookup_id));
+                let label = format!("Version {}", number.as_deref().unwrap_or(&id));
+                Some((id, label))
+            }));
+            let Some(next) =
+                super::next_page(&url, &body, link.as_deref(), page).filter(|next| *next != url)
+            else {
+                break;
+            };
+            url = next;
+        }
+        if !choices.iter().any(|(id, _)| id == &latest) {
+            choices.insert(0, (latest.clone(), "Latest version".into()));
+        }
+        Ok(crate::live::VersionOptions { latest, choices })
     }
 
     pub(super) fn latest_version(
@@ -422,10 +527,14 @@ impl Session {
             return Err(MediaError::Preview);
         }
         let path = format!("/api/v1/portfolios/{portfolio}/evidence/{evidence}/versions/latest");
+        self.get_version(client, &path)
+    }
+
+    fn get_version(&self, client: &Client, path: &str) -> Result<Value, MediaError> {
         let (version, _) = self
             .get(
                 client,
-                self.origin.join(&path).map_err(|_| MediaError::Preview)?,
+                self.origin.join(path).map_err(|_| MediaError::Preview)?,
             )
             .map_err(|error| match error {
                 EvidenceError::Session => MediaError::Session,
@@ -439,6 +548,7 @@ impl Session {
         portfolio: &str,
         evidence: &str,
         cancelled: &AtomicBool,
+        cache: Option<&crate::live::cache::Cache>,
     ) -> Result<Option<image::RgbaImage>, MediaError> {
         let client = Self::client().map_err(|_| MediaError::Preview)?;
         let version = self.latest_version(&client, portfolio, evidence)?;
@@ -446,8 +556,9 @@ impl Session {
             .get("files")
             .and_then(Value::as_array)
             .ok_or(MediaError::Preview)?;
+        let version_id = version.get("id").and_then(lookup_id);
         let mut failure = None;
-        for file in files.iter().filter(|file| {
+        for (index, file) in files.iter().enumerate().filter(|(_, file)| {
             matches!(
                 file_extension(file).as_str(),
                 "jpg" | "jpeg" | "png" | "pdf" | "doc" | "docx" | "ppt" | "pptx" | "pptm" | "odp"
@@ -456,7 +567,9 @@ impl Session {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(MediaError::Session);
             }
-            match self.preview_attachment(&client, portfolio, file, true) {
+            let key = version_id.as_ref().map(|id| format!("{id}-{index}.bin"));
+            match self.preview_attachment(&client, portfolio, file, true, cache.zip(key.as_deref()))
+            {
                 Ok(capture) => {
                     if let Some(raster) = capture.raster {
                         return Ok(Some(
@@ -479,6 +592,7 @@ impl Session {
         portfolio: &str,
         file: &Value,
         small: bool,
+        cached: Option<(&crate::live::cache::Cache, &str)>,
     ) -> Result<Capture, MediaError> {
         let mut capture = Capture::default();
         if let Some(html) = file
@@ -488,6 +602,13 @@ impl Session {
         {
             capture.text = html.chars().take(240_000).collect();
             capture.html = true;
+            return Ok(capture);
+        }
+        let extension = file_extension(file);
+        if let Some((cache, key)) = cached
+            && let Some(bytes) = cache.read(key, 24 * 1024 * 1024)
+            && let Some(capture) = decode_attachment(&bytes, &extension, small)
+        {
             return Ok(capture);
         }
         'preview: {
@@ -507,7 +628,6 @@ impl Session {
                     _ => Ok((Value::Null, None)),
                 })?;
             let preview = preview.get("data").unwrap_or(&preview);
-            let extension = file_extension(file);
             let spreadsheet =
                 matches!(extension.as_str(), "xls" | "xlsx" | "xlsm" | "xlsb" | "ods");
             let mut keys = [
@@ -541,75 +661,11 @@ impl Session {
                     failed_download = true;
                     continue;
                 };
-                if small && bytes.starts_with(b"%PDF-") {
-                    if let Some(raster) =
-                        std::panic::catch_unwind(|| render_pdf_at(&bytes, 0, 156.0))
-                            .ok()
-                            .flatten()
-                    {
-                        return Ok(Capture {
-                            raster: Some(raster),
-                            ..capture
-                        });
+                if let Some(capture) = decode_attachment(&bytes, &extension, small) {
+                    if !small && let Some((cache, key)) = cached {
+                        cache.write(key, &bytes);
                     }
-                    continue;
-                }
-                if bytes.starts_with(b"%PDF-") {
-                    let pages = hayro::hayro_syntax::Pdf::new(bytes.clone())
-                        .ok()
-                        .map_or(0, |pdf| pdf.pages().len());
-                    if pages == 0 {
-                        continue;
-                    }
-                    let one_slide = matches!(extension.as_str(), "ppt" | "pptx" | "pptm" | "odp");
-                    if let Some(image) = crate::live::PreviewDocument::render_page(&bytes, 0) {
-                        return Ok(Capture {
-                            raster: Some(image),
-                            document: (!one_slide && pages > 1).then(|| {
-                                crate::live::PreviewDocument::Pdf {
-                                    bytes: bytes.into(),
-                                    pages,
-                                }
-                            }),
-                            ..capture
-                        });
-                    }
-                    continue;
-                }
-                if let Some(image) = decode_image(&bytes, if small { 156 } else { 2600 }) {
-                    return Ok(Capture {
-                        raster: Some(image),
-                        ..capture
-                    });
-                }
-                if small {
-                    continue;
-                }
-                if spreadsheet && let Some(sheets) = spreadsheet_preview(&bytes) {
-                    return Ok(Capture {
-                        document: Some(crate::live::PreviewDocument::Sheets(sheets)),
-                        ..capture
-                    });
-                }
-                if matches!(extension.as_str(), "pptx" | "pptm")
-                    && let Some(slide) = powerpoint_preview(&bytes)
-                {
-                    return Ok(Capture {
-                        document: Some(crate::live::PreviewDocument::Slide(slide)),
-                        ..capture
-                    });
-                }
-                let text = office_text(&bytes, &extension).or_else(|| {
-                    if matches!(extension.as_str(), "txt" | "md" | "csv") {
-                        std::str::from_utf8(&bytes)
-                            .ok()
-                            .map(|text| text.chars().take(120_000).collect())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(text) = text {
-                    return Ok(Capture { text, ..capture });
+                    return Ok(capture);
                 }
             }
             if small && failed_download {
@@ -618,6 +674,56 @@ impl Session {
         }
         Ok(capture)
     }
+}
+
+fn decode_attachment(bytes: &[u8], extension: &str, small: bool) -> Option<Capture> {
+    let mut capture = Capture::default();
+    if bytes.starts_with(b"%PDF-") {
+        if small {
+            capture.raster = std::panic::catch_unwind(|| render_pdf_at(bytes, 0, 156.0))
+                .ok()
+                .flatten();
+        } else {
+            let pdf = hayro::hayro_syntax::Pdf::new(bytes.to_vec()).ok()?;
+            let pages = pdf.pages().len();
+            capture.raster = crate::live::PreviewDocument::render_page(bytes, 0);
+            if !matches!(extension, "ppt" | "pptx" | "pptm" | "odp") && pages > 1 {
+                capture.document = Some(crate::live::PreviewDocument::Pdf {
+                    bytes: bytes.into(),
+                    pages,
+                });
+            }
+        }
+        return capture.raster.is_some().then_some(capture);
+    }
+    if let Some(raster) = decode_image(bytes, if small { 156 } else { 2600 }) {
+        capture.raster = Some(raster);
+        return Some(capture);
+    }
+    if small {
+        return None;
+    }
+    use crate::live::PreviewDocument;
+    if matches!(extension, "xls" | "xlsx" | "xlsm" | "xlsb" | "ods")
+        && let Some(sheets) = spreadsheet_preview(bytes)
+    {
+        capture.document = Some(PreviewDocument::Sheets(sheets));
+    } else if matches!(extension, "pptx" | "pptm")
+        && let Some(slide) = powerpoint_preview(bytes)
+    {
+        capture.document = Some(PreviewDocument::Slide(slide));
+    } else {
+        capture.text = office_text(bytes, extension).or_else(|| {
+            if matches!(extension, "txt" | "md" | "csv") {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .map(|text| text.chars().take(120_000).collect())
+            } else {
+                None
+            }
+        })?;
+    }
+    Some(capture)
 }
 
 fn file_extension(file: &Value) -> String {

@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
-mod export;
+mod html;
 mod live;
 mod model;
 mod update;
@@ -23,8 +23,8 @@ fn main() -> eframe::Result<()> {
         }
         _ => {}
     }
-    let path = ProjectDirs::from("io", "HavenGolf", "HavenGolf")
-        .map(|dirs| dirs.data_local_dir().join("workspace.json"));
+    let data_dir = ProjectDirs::from("io", "HavenGolf", "HavenGolf")
+        .map(|dirs| dirs.data_local_dir().to_path_buf());
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 800.0])
         .with_min_inner_size([760.0, 520.0]);
@@ -38,6 +38,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "HavenGolf",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, path)))),
+        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, data_dir)))),
     )
 }

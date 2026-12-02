@@ -36,14 +36,17 @@ pub(super) struct Preview {
     pub document: Option<live::PreviewDocument>,
     pub page: usize,
     pub slide_images: Vec<([f32; 4], egui::TextureHandle)>,
-    pub render: Option<std::sync::mpsc::Receiver<Option<image::RgbaImage>>>,
+    pub pdf: PdfPages,
+    pub version: Option<String>,
+    pub versions: Option<live::VersionOptions>,
+    pub versions_ticket: Option<uuid::Uuid>,
+    pub version_check_failed: bool,
 }
 
 impl App {
     fn preferences_path(&self) -> Result<PathBuf> {
-        self.path
+        self.data_dir
             .as_deref()
-            .and_then(std::path::Path::parent)
             .map(|dir| dir.join("primary-collection.json"))
             .context("No application data folder is available")
     }
@@ -214,24 +217,13 @@ impl App {
     }
 
     pub(super) fn watch_media(&mut self, ctx: &egui::Context) {
-        if let Some(preview) = &mut self.preview
-            && let Some(result) =
-                preview
-                    .render
-                    .as_ref()
-                    .and_then(|pending| match pending.try_recv() {
-                        Ok(data) => Some(data),
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-                        Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                    })
+        if let Some((ticket, result)) = self.live.versions.take()
+            && let Some(preview) = &mut self.preview
+            && preview.versions_ticket == Some(ticket)
         {
-            preview.render = None;
-            preview.content = Some(
-                result
-                    .map(|image| raster_texture(ctx, &image))
-                    .map(|texture| (String::new(), Some(texture)))
-                    .ok_or_else(|| "This PDF page could not be rendered.".into()),
-            );
+            preview.versions_ticket = None;
+            preview.version_check_failed = result.is_err();
+            preview.versions = result.ok();
         }
         if let Some((ticket, result)) = self.live.goal_picker.take()
             && let Some(dialog) = &mut self.upload_dialog
@@ -250,6 +242,7 @@ impl App {
                     let _ = self.live.load_evidence(collection);
                 }
                 live::MediaResult::Edited(collection, evidence) => {
+                    self.linked_goals.invalidate(&evidence);
                     self.thumbnails.refresh(evidence);
                     self.message = Some(("Evidence updated in Portflow.".into(), false));
                     let _ = self.live.load_evidence(collection);
@@ -261,6 +254,7 @@ impl App {
                             .as_ref()
                             .map(|pixels| raster_texture(ctx, pixels))
                             .or_else(|| capture.image.and_then(|data| preview_image(ctx, &data)));
+                        preview.version = capture.version;
                         if !capture.attachments.is_empty() {
                             preview.attachments = capture.attachments;
                         }
@@ -273,6 +267,11 @@ impl App {
                                     Some((picture.rect, preview_image(ctx, &picture.image)?))
                                 })
                                 .collect();
+                        }
+                        if matches!(capture.document, Some(live::PreviewDocument::Pdf { .. }))
+                            && let Some(texture) = &texture
+                        {
+                            preview.pdf.textures.insert(0, Some(texture.clone()));
                         }
                         preview.document = capture.document;
                         preview.content = Some(
@@ -460,270 +459,299 @@ impl App {
                 self.upload_dialog = None;
             }
         }
+    }
 
+    pub(super) fn evidence_header(
+        &self,
+        ui: &mut Ui,
+        action: &mut Option<Action>,
+        id: &str,
+        title: &str,
+    ) {
+        use egui_phosphor::regular::{ARROW_LEFT, CHAT_CIRCLE, EYE};
+        ui.horizontal_wrapped(|ui| {
+            trigger(
+                ui.button(format!("{ARROW_LEFT}  Portfolio")),
+                action,
+                || Action::Page(Page::Portflow),
+            );
+            let preview = self.page == Page::EvidencePreview;
+            if let Some(collection) = &self.selected_collection {
+                trigger(
+                    ui.add_enabled(
+                        !preview && !self.live.media_busy(),
+                        egui::Button::new(format!("{EYE}  Preview")),
+                    ),
+                    action,
+                    || Action::PreviewEvidence(collection.clone(), id.to_owned()),
+                );
+            }
+            trigger(
+                ui.add_enabled(
+                    preview,
+                    egui::Button::new(format!("{CHAT_CIRCLE}  Feedback")),
+                ),
+                action,
+                || Action::EvidenceFeedback(id.to_owned(), title.to_owned()),
+            );
+        });
+        ui.label(editorial(title, 37.0));
+    }
+
+    pub(super) fn evidence_preview_page(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        let Some((id, title)) = self
+            .preview
+            .as_ref()
+            .map(|preview| (preview.evidence.clone(), preview.title.clone()))
+        else {
+            return;
+        };
+        self.evidence_header(ui, action, &id, &title);
         if let Some(preview) = &mut self.preview {
             let mut selected = preview.attachment;
-            let frame = egui::Frame::popup(&ctx.style()).inner_margin(egui::Margin::same(18));
-            let response = egui::Modal::new(egui::Id::new("evidence preview"))
-                .frame(frame)
-                .show(ctx, |ui| {
-                    use egui_phosphor::regular::{
-                        CORNERS_OUT, MAGNIFYING_GLASS_MINUS, MAGNIFYING_GLASS_PLUS, PAPERCLIP,
-                    };
-                    ui.set_width((ctx.screen_rect().width() - 115.0).clamp(355.0, 900.0));
-                    let canvas_height = (ctx.screen_rect().height() - 315.0).max(130.0);
-                    ui.label(editorial(&preview.title, 37.0));
-                    if !preview.attachments.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(PAPERCLIP).color(MUTED))
-                                .on_hover_text("Attachments");
-                            egui::ScrollArea::horizontal()
-                                .id_salt("evidence attachments")
-                                .show(ui, |ui| {
+            let mut version = preview.version.clone();
+            if let Some(versions) = &preview.versions {
+                ui.horizontal_wrapped(|ui| {
+                    let display = versions
+                        .choices
+                        .iter()
+                        .find(|(id, _)| Some(id) == preview.version.as_ref())
+                        .map_or("Cached version", |(_, label)| label);
+                    ui.add_enabled_ui(!self.live.media_busy(), |ui| {
+                        egui::ComboBox::from_id_salt("evidence versions")
+                            .selected_text(display)
+                            .show_ui(ui, |ui| {
+                                for (id, label) in &versions.choices {
+                                    let label = if id == &versions.latest {
+                                        format!("{label} · latest")
+                                    } else {
+                                        label.clone()
+                                    };
+                                    ui.selectable_value(&mut version, Some(id.clone()), label);
+                                }
+                            });
+                    });
+                    if preview
+                        .version
+                        .as_ref()
+                        .is_some_and(|id| id != &versions.latest)
+                        && ui
+                            .add_enabled(
+                                !self.live.media_busy(),
+                                egui::Button::new("Use latest version")
+                                    .fill(Color32::from_rgb(255, 190, 110)),
+                            )
+                            .clicked()
+                    {
+                        version = Some(versions.latest.clone());
+                    }
+                });
+            } else if preview.versions_ticket.is_some() {
+                muted(ui, "Checking Portflow for the latest version…");
+            } else if preview.version_check_failed && ui.button("Retry version check").clicked() {
+                preview.versions_ticket = self.live.load_versions(preview.evidence.clone()).ok();
+            }
+            if version != preview.version {
+                selected = 0;
+            }
+            use egui_phosphor::regular::{
+                CORNERS_OUT, MAGNIFYING_GLASS_MINUS, MAGNIFYING_GLASS_PLUS, PAPERCLIP,
+            };
+            if !preview.attachments.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(PAPERCLIP).color(MUTED))
+                        .on_hover_text("Attachments");
+                    egui::ScrollArea::horizontal()
+                        .id_salt("evidence attachments")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (index, name) in preview.attachments.iter().enumerate() {
+                                    let mut characters = name.chars();
+                                    let mut label: String = characters.by_ref().take(35).collect();
+                                    if characters.next().is_some() {
+                                        label.push('…');
+                                    }
+                                    let tab = egui::SelectableLabel::new(index == selected, label);
+                                    if ui
+                                        .add_enabled(!self.live.media_busy(), tab)
+                                        .on_hover_text(name)
+                                        .clicked()
+                                    {
+                                        selected = index;
+                                    }
+                                }
+                            });
+                        });
+                });
+            }
+            ui.separator();
+            if matches!(preview.document, Some(live::PreviewDocument::Pdf { .. }))
+                || preview
+                    .content
+                    .as_ref()
+                    .is_some_and(|content| matches!(content, Ok((_, Some(_)))))
+            {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(MAGNIFYING_GLASS_MINUS)
+                        .on_hover_text("Zoom out")
+                        .clicked()
+                    {
+                        preview.zoom = (preview.zoom / 1.25).max(0.5);
+                    }
+                    if ui
+                        .button(MAGNIFYING_GLASS_PLUS)
+                        .on_hover_text("Zoom in")
+                        .clicked()
+                    {
+                        preview.zoom = (preview.zoom * 1.25).min(4.0);
+                    }
+                    if ui.button(format!("{CORNERS_OUT}  Fit")).clicked() {
+                        preview.zoom = 1.0;
+                    }
+                });
+            }
+            let canvas_height = ui.available_height().max(130.0);
+            if matches!(preview.document, Some(live::PreviewDocument::Pdf { .. })) {
+                pdf_view(ui, preview);
+            } else if let Some(live::PreviewDocument::Sheets(sheets)) = &preview.document {
+                egui::ComboBox::from_id_salt("worksheet")
+                    .selected_text(&sheets[preview.page].name)
+                    .show_ui(ui, |ui| {
+                        for (index, sheet) in sheets.iter().enumerate() {
+                            ui.selectable_value(&mut preview.page, index, &sheet.name);
+                        }
+                    });
+                let sheet = &sheets[preview.page];
+                let rows = &sheet.rows;
+                if sheet.truncated {
+                    muted(ui, "Showing up to 2,000 rows and 80 columns.");
+                }
+                if rows.is_empty() {
+                    muted(ui, "This worksheet is empty.");
+                }
+                egui::ScrollArea::both()
+                    .id_salt(preview.page)
+                    .max_height(canvas_height)
+                    .max_width(ui.available_width())
+                    .show_rows(
+                        ui,
+                        24.0,
+                        if rows.is_empty() { 0 } else { rows.len() + 1 },
+                        |ui, range| {
+                            for index in range {
+                                if index == 0 {
                                     ui.horizontal(|ui| {
-                                        for (index, name) in preview.attachments.iter().enumerate()
-                                        {
-                                            let mut characters = name.chars();
-                                            let mut label: String =
-                                                characters.by_ref().take(35).collect();
-                                            if characters.next().is_some() {
-                                                label.push('…');
-                                            }
-                                            let tab = egui::SelectableLabel::new(
-                                                index == selected,
-                                                label,
+                                        ui.add_space(42.0);
+                                        for index in 0..rows[0].len() {
+                                            ui.add_sized(
+                                                [108.0, 24.0],
+                                                egui::Label::new(spreadsheet_column(
+                                                    sheet.start_column as usize + index,
+                                                )),
                                             );
-                                            if ui
-                                                .add_enabled(!self.live.media_busy(), tab)
-                                                .on_hover_text(name)
-                                                .clicked()
-                                            {
-                                                selected = index;
-                                            }
+                                        }
+                                    });
+                                    continue;
+                                }
+                                let index = index - 1;
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [42.0, 24.0],
+                                        egui::Label::new(
+                                            (sheet.start_row as usize + index + 1).to_string(),
+                                        ),
+                                    );
+                                    for cell in &rows[index] {
+                                        ui.add_sized(
+                                            [108.0, 24.0],
+                                            egui::Label::new(cell).truncate().selectable(true),
+                                        )
+                                        .on_hover_text(cell);
+                                    }
+                                });
+                            }
+                        },
+                    );
+            } else if let Some(live::PreviewDocument::Slide(slide)) = &preview.document {
+                preview_slide(ui, slide, &preview.slide_images);
+            } else {
+                let height = canvas_height;
+                let canvas_width = ui.available_width();
+                egui::ScrollArea::both()
+                    .id_salt(("preview canvas", preview.attachment, preview.page))
+                    .max_width(canvas_width)
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match &preview.content {
+                        None if self.live.connected() => {
+                            ui.spinner();
+                            muted(ui, "Loading Portflow preview…");
+                        }
+                        None => muted(ui, "Connect to Portflow again to preview this evidence."),
+                        Some(Ok((text, texture))) => {
+                            if let Some(texture) = texture {
+                                let size = texture.size_vec2();
+                                let scale = (canvas_width / size.x).min(height / size.y).min(1.0);
+                                let size = size * scale * preview.zoom;
+                                ui.add_space(((height - size.y) * 0.5 - 4.0).max(0.0));
+                                ui.horizontal(|ui| {
+                                    ui.add_space(((canvas_width - size.x) * 0.5 - 4.0).max(0.0));
+                                    ui.add(
+                                        egui::Image::from_texture(texture).fit_to_exact_size(size),
+                                    );
+                                });
+                            } else if let Some(blocks) = &preview.html {
+                                ui.set_max_width(canvas_width);
+                                ui.vertical_centered(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(710.0_f32.min(canvas_width));
+                                        ui.spacing_mut().item_spacing.y = 12.0;
+                                        for block in blocks {
+                                            ui.add(
+                                                egui::Label::new(block.clone())
+                                                    .wrap()
+                                                    .selectable(true),
+                                            );
+                                        }
+                                        if blocks.is_empty() {
+                                            muted(ui, "This document is empty.");
                                         }
                                     });
                                 });
-                        });
-                    }
-                    ui.separator();
-                    if preview
-                        .content
-                        .as_ref()
-                        .is_some_and(|content| matches!(content, Ok((_, Some(_)))))
-                    {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button(MAGNIFYING_GLASS_MINUS)
-                                .on_hover_text("Zoom out")
-                                .clicked()
-                            {
-                                preview.zoom = (preview.zoom / 1.25).max(0.5);
+                            } else {
+                                ui.set_max_width(canvas_width);
+                                ui.add(egui::Label::new(text).wrap().selectable(true));
                             }
-                            if ui
-                                .button(MAGNIFYING_GLASS_PLUS)
-                                .on_hover_text("Zoom in")
-                                .clicked()
-                            {
-                                preview.zoom = (preview.zoom * 1.25).min(4.0);
-                            }
-                            if ui.button(format!("{CORNERS_OUT}  Fit")).clicked() {
-                                preview.zoom = 1.0;
-                            }
-                        });
-                    }
-                    if let Some(live::PreviewDocument::Pdf { bytes, pages }) = &preview.document {
-                        ui.horizontal(|ui| {
-                            let previous = ui
-                                .add_enabled(
-                                    preview.page > 0 && preview.render.is_none(),
-                                    egui::Button::new("Previous"),
-                                )
-                                .clicked();
-                            ui.label(format!("Page {} of {}", preview.page + 1, pages));
-                            let next = ui
-                                .add_enabled(
-                                    preview.page + 1 < *pages && preview.render.is_none(),
-                                    egui::Button::new("Next"),
-                                )
-                                .clicked();
-                            if previous || next {
-                                preview.page = if previous {
-                                    preview.page - 1
-                                } else {
-                                    preview.page + 1
-                                };
-                                let page = preview.page;
-                                let bytes = bytes.clone();
-                                let repaint = ctx.clone();
-                                let (send, receive) = std::sync::mpsc::channel();
-                                preview.render = Some(receive);
-                                preview.content = None;
-                                std::thread::spawn(move || {
-                                    let _ =
-                                        send.send(live::PreviewDocument::render_page(&bytes, page));
-                                    repaint.request_repaint();
-                                });
-                            }
-                        });
-                    }
-                    if let Some(live::PreviewDocument::Sheets(sheets)) = &preview.document {
-                        egui::ComboBox::from_id_salt("worksheet")
-                            .selected_text(&sheets[preview.page].name)
-                            .show_ui(ui, |ui| {
-                                for (index, sheet) in sheets.iter().enumerate() {
-                                    ui.selectable_value(&mut preview.page, index, &sheet.name);
-                                }
-                            });
-                        let sheet = &sheets[preview.page];
-                        let rows = &sheet.rows;
-                        if sheet.truncated {
-                            muted(ui, "Showing up to 2,000 rows and 80 columns.");
                         }
-                        if rows.is_empty() {
-                            muted(ui, "This worksheet is empty.");
-                        }
-                        egui::ScrollArea::both()
-                            .id_salt(preview.page)
-                            .max_height(canvas_height)
-                            .max_width(ui.available_width())
-                            .show_rows(
-                                ui,
-                                24.0,
-                                if rows.is_empty() { 0 } else { rows.len() + 1 },
-                                |ui, range| {
-                                    for index in range {
-                                        if index == 0 {
-                                            ui.horizontal(|ui| {
-                                                ui.add_space(42.0);
-                                                for index in 0..rows[0].len() {
-                                                    ui.add_sized(
-                                                        [108.0, 24.0],
-                                                        egui::Label::new(spreadsheet_column(
-                                                            sheet.start_column as usize + index,
-                                                        )),
-                                                    );
-                                                }
-                                            });
-                                            continue;
-                                        }
-                                        let index = index - 1;
-                                        ui.horizontal(|ui| {
-                                            ui.add_sized(
-                                                [42.0, 24.0],
-                                                egui::Label::new(
-                                                    (sheet.start_row as usize + index + 1)
-                                                        .to_string(),
-                                                ),
-                                            );
-                                            for cell in &rows[index] {
-                                                ui.add_sized(
-                                                    [108.0, 24.0],
-                                                    egui::Label::new(cell)
-                                                        .truncate()
-                                                        .selectable(true),
-                                                )
-                                                .on_hover_text(cell);
-                                            }
-                                        });
-                                    }
-                                },
-                            );
-                    } else if let Some(live::PreviewDocument::Slide(slide)) = &preview.document {
-                        preview_slide(ui, slide, &preview.slide_images);
-                    } else {
-                        let height = canvas_height;
-                        let canvas_width = ui.available_width();
-                        egui::ScrollArea::both()
-                            .id_salt(("preview canvas", preview.attachment, preview.page))
-                            .max_width(canvas_width)
-                            .max_height(height)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| match &preview.content {
-                                None if self.live.connected() => {
-                                    ui.spinner();
-                                    muted(ui, "Loading Portflow preview…");
-                                }
-                                None => {
-                                    muted(ui, "Connect to Portflow again to preview this evidence.")
-                                }
-                                Some(Ok((text, texture))) => {
-                                    if let Some(texture) = texture {
-                                        let size = texture.size_vec2();
-                                        let scale =
-                                            (canvas_width / size.x).min(height / size.y).min(1.0);
-                                        let size = size * scale * preview.zoom;
-                                        ui.add_space(((height - size.y) * 0.5 - 4.0).max(0.0));
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(
-                                                ((canvas_width - size.x) * 0.5 - 4.0).max(0.0),
-                                            );
-                                            ui.add(
-                                                egui::Image::from_texture(texture)
-                                                    .fit_to_exact_size(size),
-                                            );
-                                        });
-                                    } else if let Some(blocks) = &preview.html {
-                                        ui.set_max_width(canvas_width);
-                                        ui.vertical_centered(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.set_max_width(710.0_f32.min(canvas_width));
-                                                ui.spacing_mut().item_spacing.y = 12.0;
-                                                for block in blocks {
-                                                    ui.add(
-                                                        egui::Label::new(block.clone())
-                                                            .wrap()
-                                                            .selectable(true),
-                                                    );
-                                                }
-                                                if blocks.is_empty() {
-                                                    muted(ui, "This document is empty.");
-                                                }
-                                            });
-                                        });
-                                    } else {
-                                        ui.set_max_width(canvas_width);
-                                        ui.add(egui::Label::new(text).wrap().selectable(true));
-                                    }
-                                }
-                                Some(Err(error)) => muted(ui, error),
-                            });
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        (
-                            ui.button("Close").clicked(),
-                            self.live.can_show_browser()
-                                && ui.button("Show Portflow browser  ↗").clicked(),
-                        )
-                    })
-                    .inner
-                });
-            if selected != preview.attachment && !self.live.media_busy() {
+                        Some(Err(error)) => muted(ui, error),
+                    });
+            }
+            if (selected != preview.attachment || version != preview.version)
+                && !self.live.media_busy()
+            {
                 match self.live.preview(
                     preview.collection.clone(),
                     preview.evidence.clone(),
                     selected,
+                    version.clone(),
                 ) {
                     Ok(_) => {
+                        if version != preview.version {
+                            preview.attachments.clear();
+                        }
+                        preview.version = version;
                         preview.attachment = selected;
                         preview.content = None;
                         preview.document = None;
                         preview.html = None;
                         preview.page = 0;
                         preview.zoom = 1.0;
-                        preview.render = None;
+                        preview.pdf = PdfPages::default();
                         preview.slide_images.clear();
                     }
                     Err(error) => self.message = Some((format!("{error:#}"), true)),
                 }
-            }
-            if response.inner.1
-                && let Err(error) = self.live.show_browser()
-            {
-                self.message = Some((format!("{error:#}"), true));
-            }
-            if response.inner.0 || response.should_close() {
-                self.preview = None;
             }
         }
     }
@@ -839,4 +867,120 @@ fn preview_image(ctx: &egui::Context, input: &str) -> Option<egui::TextureHandle
         egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
         egui::TextureOptions::LINEAR,
     ))
+}
+
+#[derive(Default)]
+pub(super) struct PdfPages {
+    textures: std::collections::BTreeMap<usize, Option<egui::TextureHandle>>,
+    pending: Option<(usize, std::sync::mpsc::Receiver<Option<image::RgbaImage>>)>,
+}
+
+fn pdf_view(ui: &mut Ui, preview: &mut Preview) {
+    let Some(live::PreviewDocument::Pdf { bytes, pages }) = &preview.document else {
+        return;
+    };
+    let width = ui.available_width();
+    let mut previous = false;
+    let mut next = false;
+    ui.horizontal(|ui| {
+        previous = ui
+            .add_enabled(preview.page > 0, egui::Button::new("Previous"))
+            .clicked();
+        ui.label(format!("Page {} of {pages}", preview.page + 1));
+        next = ui
+            .add_enabled(preview.page + 1 < *pages, egui::Button::new("Next"))
+            .clicked();
+    });
+    let text_focused = text_edit_focused(ui.ctx());
+    if !text_focused {
+        ui.input_mut(|input| {
+            previous |= input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            next |= input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+        });
+    }
+    let viewport = ui.available_height().max(100.0);
+    let height = (viewport - 28.0).max(85.0) * preview.zoom;
+    let stride = height + ui.spacing().item_spacing.y;
+    let mut scroll = egui::ScrollArea::both()
+        .id_salt(("pdf", &preview.evidence, preview.attachment))
+        .max_height(viewport)
+        .auto_shrink([false, false]);
+    if previous || next {
+        let index = if previous {
+            preview.page.saturating_sub(1)
+        } else {
+            (preview.page + 1).min(pages - 1)
+        };
+        scroll = scroll.vertical_scroll_offset(index as f32 * stride);
+    }
+    if let Some((index, receive)) = &preview.pdf.pending {
+        use std::sync::mpsc::TryRecvError;
+        match receive.try_recv() {
+            Ok(image) => {
+                preview.pdf.textures.insert(
+                    *index,
+                    image.as_ref().map(|image| raster_texture(ui.ctx(), image)),
+                );
+                preview.pdf.pending = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                preview.pdf.textures.insert(*index, None);
+                preview.pdf.pending = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    let output = scroll.show_rows(ui, height, *pages, |ui, range| {
+        let center_width = (width - 20.0).max(40.0);
+        let max_width = center_width * preview.zoom.max(1.0);
+        for index in range {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(max_width, height), egui::Sense::hover());
+            let painter = ui.painter();
+            match preview.pdf.textures.get(&index) {
+                Some(Some(texture)) => {
+                    let original = texture.size_vec2();
+                    let scale = (max_width / original.x).min(height / original.y);
+                    painter.image(
+                        texture.id(),
+                        egui::Rect::from_center_size(rect.center(), original * scale),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                texture => {
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        if texture.is_none() {
+                            format!("Loading page {}…", index + 1)
+                        } else {
+                            format!("Page {} could not be rendered", index + 1)
+                        },
+                        egui::FontId::proportional(14.0),
+                        MUTED,
+                    );
+                    if texture.is_none() && preview.pdf.pending.is_none() {
+                        let bytes = bytes.clone();
+                        let ctx = ui.ctx().clone();
+                        let (send, receive) = std::sync::mpsc::channel();
+                        preview.pdf.pending = Some((index, receive));
+                        std::thread::spawn(move || {
+                            let _ = send.send(live::PreviewDocument::render_page(&bytes, index));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+            }
+        }
+    });
+    preview.page = ((output.state.offset.y + viewport * 0.5) / stride).floor() as usize;
+    preview.page = preview.page.min(pages - 1);
+    let current = preview.page;
+    preview
+        .pdf
+        .textures
+        .retain(|index, _| index.abs_diff(current) <= 4);
 }

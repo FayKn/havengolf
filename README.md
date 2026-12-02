@@ -26,17 +26,15 @@ Canvas launches Portflow. Once Portflow accepts a direct HTTPS request, HavenGol
 
 Select a collection from the top bar. Choose **Upload evidence**, add one or more files, then confirm the title, destination, and any goals. Each file can be up to 10 MiB, with up to 50 MiB total per upload. Use **Edit** to attach files to a new Portflow version or change its linked goals. Earlier versions stay in Portflow.
 
-Use **Preview** to switch between an evidence item’s attachments. Read formatted free-text documents, zoom into images and PDF pages, browse Excel worksheets, and preview Word documents and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. HavenGolf can also show DOCX text and basic first-slide layout for PPTX files.
+Open **Preview** to switch between attachments and Portflow versions. Scroll through a PDF or use the arrow keys to move between pages. Read formatted free-text documents, zoom into images and PDF pages, browse Excel worksheets, and preview Word documents and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. HavenGolf can also show DOCX text and basic first-slide layout for PPTX files.
 
-Evidence rows reuse thumbnails saved on this device. Opening **Preview** or **Edit** refreshes that item’s thumbnail.
+Evidence rows show linked goals and reuse locally cached thumbnails. Press **/** to focus evidence search. Evidence lists and viewed attachments are cached for up to seven days. If Portflow has a newer version than the one on screen, select **Use latest version**.
 
-Open **Collection feedback** or use the speech bubble beside an evidence item to read Portflow feedback and replies. **Ask for feedback** lets you choose people who already have access. HavenGolf remembers whether the collection feedback panel was open.
+Open **Collection feedback** for the side panel, or use the speech bubble on an evidence row to open its feedback page. **Ask for feedback** lets you choose people who already have access. HavenGolf remembers whether the collection feedback panel was open.
 
 Choose your preferred landing collection in **Settings → General → Primary collection**.
 
 If you use an existing browser, replace the previous companion with the one included with this build before pairing.
-
-**Local drafts** preserves your drafts, attachments, HTML snapshots, and JSON backups from earlier releases.
 
 ## In-app updates
 

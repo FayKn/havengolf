@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use eframe::egui;
-use egui_phosphor::regular::{ARROW_CLOCKWISE, ARROW_LEFT, CHAT_CIRCLE, PAPER_PLANE_TILT, X};
+use egui_phosphor::regular::{ARROW_CLOCKWISE, CHAT_CIRCLE, PAPER_PLANE_TILT, X};
 use uuid::Uuid;
 
 use super::{
@@ -123,9 +123,8 @@ impl App {
     }
 
     fn feedback_panel_path(&self) -> Option<std::path::PathBuf> {
-        self.path
+        self.data_dir
             .as_deref()
-            .and_then(Path::parent)
             .map(|p| p.join("collection-feedback-open.json"))
     }
 
@@ -138,20 +137,23 @@ impl App {
     }
 
     pub(super) fn update_feedback(&mut self) {
-        let context = (self.page == super::Page::Portflow && self.live.feedback_available())
-            .then(|| {
-                let key = self.live.thumbnail_scope()?;
-                let collection = self.selected_collection.as_ref()?;
-                let target = if let Some((id, _)) = &self.feedback_panel.evidence {
-                    FeedbackTarget::Evidence(id.clone())
-                } else if self.feedback_panel.collection_open {
-                    FeedbackTarget::Collection(collection.clone())
-                } else {
-                    return None;
-                };
-                Some((key, target))
-            })
-            .flatten();
+        let context = (matches!(
+            self.page,
+            super::Page::Portflow | super::Page::EvidenceFeedback
+        ) && self.live.feedback_available())
+        .then(|| {
+            let key = self.live.thumbnail_scope()?;
+            let collection = self.selected_collection.as_ref()?;
+            let target = if let Some((id, _)) = &self.feedback_panel.evidence {
+                FeedbackTarget::Evidence(id.clone())
+            } else if self.feedback_panel.collection_open {
+                FeedbackTarget::Collection(collection.clone())
+            } else {
+                return None;
+            };
+            Some((key, target))
+        })
+        .flatten();
         self.feedback_panel.update(&mut self.live, context);
     }
 
@@ -164,9 +166,6 @@ impl App {
         }
         let panel_width = (ctx.screen_rect().width() * 0.30).clamp(240.0, 360.0);
         let mut close = false;
-        let mut back = false;
-        let mut command = None;
-        let panel = &mut self.feedback_panel;
         egui::SidePanel::right("portflow feedback")
             .exact_width(panel_width)
             .resizable(false)
@@ -179,28 +178,14 @@ impl App {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.horizontal(|ui| {
-                        if panel.evidence.is_some() {
-                            back = ui
-                                .add_enabled(!panel.sending(), egui::Button::new(ARROW_LEFT))
-                                .on_hover_text("Collection feedback")
-                                .clicked();
-                        }
-                        let title = if panel.evidence.is_some() {
-                            "Evidence feedback"
-                        } else {
-                            "Collection feedback"
-                        };
-                        ui.add(egui::Label::new(editorial(title, 30.0)).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui
-                                .add_enabled(!panel.sending(), egui::Button::new(X))
-                                .on_hover_text("Close feedback")
-                                .clicked();
+                            close = ui.button(X).on_hover_text("Close feedback").clicked();
+                            ui.add(
+                                egui::Label::new(editorial("Collection feedback", 30.0)).truncate(),
+                            );
                         });
                     });
-                    if let Some((_, title)) = &panel.evidence {
-                        muted(ui, title);
-                    } else if let Some(collection) = self
+                    if let Some(collection) = self
                         .live
                         .portfolio
                         .collection_records()
@@ -212,115 +197,121 @@ impl App {
                         muted(ui, &collection.title);
                     }
                     ui.separator();
-                    if !self.live.feedback_available() {
-                        muted(ui, "Connect directly to Portflow to view feedback.");
-                        return;
-                    }
-
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(
-                                panel.pending.is_none(),
-                                egui::Button::new(ARROW_CLOCKWISE),
-                            )
-                            .on_hover_text("Refresh feedback")
-                            .clicked()
-                        {
-                            panel.notice = None;
-                            command = Some(FeedbackCommand::Read);
-                        }
-                        if panel.draft.is_none()
-                            && ui
-                                .add_enabled_ui(
-                                    panel.pending.is_none() && panel.context.is_some(),
-                                    |ui| {
-                                        primary(ui, &format!("{CHAT_CIRCLE}  Ask for feedback"))
-                                            .clicked()
-                                    },
-                                )
-                                .inner
-                        {
-                            panel.draft = Some(Draft::default());
-                            panel.notice = None;
-                            command = Some(FeedbackCommand::Recipients);
-                        }
-                        if panel.pending.is_some() {
-                            ui.spinner();
-                        }
-                    });
-                    if let Some((notice, error)) = &panel.notice {
-                        ui.label(egui::RichText::new(notice).color(if *error {
-                            ERROR
-                        } else {
-                            SUCCESS
-                        }));
-                    }
-
-                    let sending = panel.sending();
-                    let busy = panel.pending.is_some();
-                    egui::ScrollArea::vertical()
-                        .id_salt((
-                            "feedback content",
-                            self.selected_collection.as_deref(),
-                            panel.evidence.as_ref().map(|(id, _)| id),
-                        ))
-                        .show(ui, |ui| {
-                            if let Some(draft) = panel.draft.as_mut() {
-                                composer(ui, draft, busy, sending, &mut command);
-                                if ui
-                                    .add_enabled(!sending, egui::Button::new("Cancel request"))
-                                    .clicked()
-                                {
-                                    panel.draft = None;
-                                    panel.notice = None;
-                                }
-                                ui.separator();
-                            }
-                            if let Some(entries) = &panel.entries {
-                                if entries.is_empty() {
-                                    muted(ui, "No feedback yet.");
-                                }
-                                for entry in entries {
-                                    ui.push_id(&entry.id, |ui| {
-                                        feedback_entry(ui, entry);
-                                        if let Some(replies) = panel.replies.get(&entry.id) {
-                                            ui.indent("feedback replies", |ui| {
-                                                if replies.is_empty() {
-                                                    muted(ui, "No replies yet.");
-                                                }
-                                                for reply in replies {
-                                                    feedback_entry(ui, reply);
-                                                }
-                                            });
-                                        } else if entry.replies > 0
-                                            && ui
-                                                .add_enabled(
-                                                    !busy,
-                                                    egui::Button::new(format!(
-                                                        "View replies ({})",
-                                                        entry.replies
-                                                    )),
-                                                )
-                                                .clicked()
-                                        {
-                                            command =
-                                                Some(FeedbackCommand::Replies(entry.id.clone()));
-                                        }
-                                        ui.separator();
-                                    });
-                                }
-                            }
-                        });
+                    self.feedback_panel.show(ui, &mut self.live);
                 });
             });
         if close {
             self.set_feedback_panel_open(false);
             ctx.request_repaint();
-        } else if back {
-            self.set_feedback_panel_open(true);
-            ctx.request_repaint();
-        } else if let Some(command) = command {
-            panel.perform(&mut self.live, command);
+        }
+    }
+
+    pub(super) fn evidence_feedback_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        action: &mut Option<super::Action>,
+    ) {
+        let Some((id, title)) = self.feedback_panel.evidence.clone() else {
+            return;
+        };
+        self.evidence_header(ui, action, &id, &title);
+        super::card(ui, SURFACE, |ui| {
+            self.feedback_panel.show(ui, &mut self.live)
+        });
+    }
+}
+
+impl FeedbackPanel {
+    fn show(&mut self, ui: &mut egui::Ui, live: &mut live::Connection) {
+        if !live.feedback_available() {
+            muted(ui, "Connect directly to Portflow to view feedback.");
+            return;
+        }
+        let mut command = None;
+        let panel = self;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(panel.pending.is_none(), egui::Button::new(ARROW_CLOCKWISE))
+                .on_hover_text("Refresh feedback")
+                .clicked()
+            {
+                panel.notice = None;
+                command = Some(FeedbackCommand::Read);
+            }
+            if panel.draft.is_none()
+                && ui
+                    .add_enabled_ui(panel.pending.is_none() && panel.context.is_some(), |ui| {
+                        primary(ui, &format!("{CHAT_CIRCLE}  Ask for feedback")).clicked()
+                    })
+                    .inner
+            {
+                panel.draft = Some(Draft::default());
+                panel.notice = None;
+                command = Some(FeedbackCommand::Recipients);
+            }
+            if panel.pending.is_some() {
+                ui.spinner();
+            }
+        });
+        if let Some((notice, error)) = &panel.notice {
+            ui.label(egui::RichText::new(notice).color(if *error { ERROR } else { SUCCESS }));
+        }
+
+        let sending = panel.sending();
+        let busy = panel.pending.is_some();
+        egui::ScrollArea::vertical()
+            .id_salt((
+                "feedback content",
+                panel.evidence.as_ref().map(|(id, _)| id),
+            ))
+            .show(ui, |ui| {
+                if let Some(draft) = panel.draft.as_mut() {
+                    composer(ui, draft, busy, sending, &mut command);
+                    if ui
+                        .add_enabled(!sending, egui::Button::new("Cancel request"))
+                        .clicked()
+                    {
+                        panel.draft = None;
+                        panel.notice = None;
+                    }
+                    ui.separator();
+                }
+                if let Some(entries) = &panel.entries {
+                    if entries.is_empty() {
+                        muted(ui, "No feedback yet.");
+                    }
+                    for entry in entries {
+                        ui.push_id(&entry.id, |ui| {
+                            feedback_entry(ui, entry);
+                            if let Some(replies) = panel.replies.get(&entry.id) {
+                                ui.indent("feedback replies", |ui| {
+                                    if replies.is_empty() {
+                                        muted(ui, "No replies yet.");
+                                    }
+                                    for reply in replies {
+                                        feedback_entry(ui, reply);
+                                    }
+                                });
+                            } else if entry.replies > 0
+                                && ui
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Button::new(format!(
+                                            "View replies ({})",
+                                            entry.replies
+                                        )),
+                                    )
+                                    .clicked()
+                            {
+                                command = Some(FeedbackCommand::Replies(entry.id.clone()));
+                            }
+                            ui.separator();
+                        });
+                    }
+                }
+            });
+        if let Some(command) = command {
+            panel.perform(live, command);
         }
     }
 }
@@ -339,11 +330,21 @@ fn composer(
             egui::ScrollArea::vertical()
                 .id_salt("feedback recipients")
                 .max_height(105.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    let width = ui.available_width();
+                    ui.set_min_width(width);
                     for (id, name) in people {
                         let mut checked = draft.selected.contains(id);
                         if ui
-                            .add_enabled(!sending, egui::Checkbox::new(&mut checked, name))
+                            .add_enabled_ui(!sending, |ui| {
+                                ui.with_layout(
+                                    egui::Layout::top_down_justified(egui::Align::Min),
+                                    |ui| ui.checkbox(&mut checked, name),
+                                )
+                                .inner
+                            })
+                            .inner
                             .changed()
                         {
                             if checked {
