@@ -46,6 +46,7 @@ pub struct PortflowRecord {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
+    LaunchPageOpened,
     Hello {
         #[serde(default)]
         protocol: u32,
@@ -210,11 +211,33 @@ pub struct Connection {
     pub failed_evidence: Option<(String, EvidenceError)>,
     media: Option<MediaOperation>,
     pub media_result: Option<MediaResult>,
+    diagnostics: Vec<&'static str>,
 }
 
 impl Connection {
+    pub fn record_connection_step(&mut self, step: &'static str) {
+        if self.diagnostics.last() != Some(&step) && self.diagnostics.len() < 24 {
+            self.diagnostics.push(step);
+        }
+    }
+
+    pub fn connection_diagnostics(&self) -> Option<String> {
+        if self.diagnostics.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "HavenGolf {} ({} {})\n{}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.diagnostics.join("\n")
+        ))
+    }
+
     pub fn start(&mut self, ctx: &eframe::egui::Context) -> Result<()> {
         self.stop();
+        self.diagnostics.clear();
+        self.record_connection_step("Existing-browser pairing started");
         self.bridge = Some(Bridge::start(ctx.clone(), None)?);
         Ok(())
     }
@@ -226,6 +249,8 @@ impl Connection {
         windowless: bool,
     ) -> Result<()> {
         self.stop();
+        self.diagnostics.clear();
+        self.record_connection_step("Dedicated browser sign-in started");
         let browser = ManagedBrowser::prepare(data_dir)?;
         let bridge = Bridge::start(ctx.clone(), Some(&browser))?;
         let launch = bridge.launch.as_deref().context("Missing sign-in launch")?;
@@ -236,11 +261,15 @@ impl Connection {
             mode: BrowserMode::SignIn { windowless },
         });
         self.bridge = Some(bridge);
+        self.record_connection_step("Dedicated browser process launched");
         Ok(())
     }
 
     pub fn stop(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            diagnostics: std::mem::take(&mut self.diagnostics),
+            ..Self::default()
+        };
     }
 
     pub fn address(&self) -> Option<&str> {
@@ -312,6 +341,7 @@ impl Connection {
                 self.portfolio = Portfolio::default();
                 self.paired = false;
                 self.bridge = Some(bridge);
+                self.record_connection_step("Windowless browser process launched");
             }
             BrowserMode::Closing(started) if started.elapsed() > Duration::from_secs(10) => {
                 anyhow::bail!(
@@ -327,7 +357,7 @@ impl Connection {
                 if exited || started.elapsed() > Duration::from_secs(3) =>
             {
                 anyhow::bail!(
-                    "HU requires verification in a browser window. Pair an existing Portflow tab or keep the sign-in tab open."
+                    "HU requires verification in a browser window. Pair an existing Portflow tab or use Open sign-in window."
                 );
             }
             BrowserMode::Connecting(_) | BrowserMode::Background if exited => {
@@ -433,6 +463,9 @@ impl Connection {
             .and_then(|bridge| bridge.incoming.try_recv().ok())
         {
             match event {
+                Event::LaunchPageOpened => {
+                    self.record_connection_step("Browser opened the sign-in page")
+                }
                 Event::Hello {
                     protocol,
                     managed_browser,
@@ -440,10 +473,16 @@ impl Connection {
                     self.paired =
                         supports_companion(protocol, managed_browser, self.managing_browser());
                     self.needs_companion_update = !self.paired;
+                    self.record_connection_step(if self.paired {
+                        "Browser companion paired"
+                    } else {
+                        "Browser companion handshake rejected"
+                    });
                 }
                 Event::Disconnect if !self.handoff_in_progress() => self.stop(),
                 Event::PortflowProfile { name } if self.paired => {
                     self.portfolio.profile = Some(name);
+                    self.record_connection_step("Portflow confirmed the session");
                 }
                 Event::BrowserSignInRequired => {
                     if let Some(session) = &mut self.managed
@@ -453,6 +492,9 @@ impl Connection {
                         )
                     {
                         session.mode = BrowserMode::EndingBackground(Instant::now());
+                        self.record_connection_step(
+                            "Windowless browser encountered a verification redirect",
+                        );
                         self.portfolio = Portfolio::default();
                         self.clear_requests();
                         if self.media_busy() {
@@ -567,6 +609,7 @@ impl Connection {
             session.mode = BrowserMode::Background;
         }
         if let Err(error) = self.poll_browser(ctx) {
+            self.record_connection_step("Browser handoff failed");
             self.stop();
             self.browser_error = Some(format!("{error:#}"));
         }
@@ -687,6 +730,8 @@ async fn launch_page(
     if key != state.key || state.proof.as_deref() != Some(&proof) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let _ = state.sender.try_send(Event::LaunchPageOpened);
+    state.repaint.request_repaint();
     const PAGE: &str = r#"<!doctype html><html lang="en"><meta charset="utf-8">
 <title>HavenGolf · HU sign-in</title><style>body{margin:12vh auto;padding:24px;
 max-width:520px;background:#f8f2eb;color:#27162b;font:17px/1.6 system-ui}

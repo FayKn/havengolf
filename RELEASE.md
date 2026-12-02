@@ -1,7 +1,7 @@
-HU sign-in and pairing fixes.
+Fix the “sign-in attempt expired” error after updating HavenGolf.
 
-- Close only HavenGolf’s dedicated sign-in tab and wait for the browser to exit normally before a windowless handoff.
-- Stop the windowless connection if Canvas redirects to another verification page.
-- Keep the sign-in tab open when HU needs a visible browser, or pair a signed-in Portflow tab without an automatic reload.
+- Start the updated companion in a separate dedicated browser profile. An older Brave window can stay open.
+- Use one browser session for sign-in and pairing by default. Windowless connection is available in settings.
+- Copy a local connection status report from **Settings → Portflow connection**.
 
-Existing-browser users can load the companion included in this release for the updated pairing flow.
+The new dedicated profile may require a fresh HU sign-in. A tab that is already signed in can still be paired through the existing-browser option.

@@ -6,9 +6,11 @@ A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow c
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. HavenGolf closes its dedicated sign-in tab after Portflow responds and attempts to reuse the browser session windowlessly.
+3. Complete the institution’s normal sign-in. HavenGolf uses that tab’s session and opens **Portfolio**.
 
-If HU requires verification again, open **Settings → Portflow connection** and choose **Keep sign-in tab open** or pair a tab you are already signed in to. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio from memory.
+Choose **Try windowless connection** in **Settings → Portflow connection** if your browser can restore the HU session after a restart. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio from memory.
+
+Upgrading to 0.0.9 starts the dedicated browser in a new profile so that an older running companion cannot take over sign-in. The first launch of the new profile may require HU sign-in. If pairing fails, **Copy connection diagnostics** in Portflow connection copies the latest attempt’s brief local status report. The report contains the app version, platform, and connection stages. It is shared only when you paste it.
 
 ### Connect through an existing browser
 

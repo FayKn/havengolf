@@ -70,7 +70,7 @@ impl App {
                     });
                 } else {
                     trigger(primary(ui, "Sign in with HU  →"), action, || {
-                        Action::ManagedSignIn
+                        Action::SignInWithBrowserTab
                     });
                     trigger(ui.button("Connection options"), action, || {
                         Action::Page(Page::Connect)
@@ -309,18 +309,23 @@ impl App {
                 ui.label(editorial("Sign in with HU", 34.0));
                 muted(
                     ui,
-                    "Opens a dedicated Brave or Chromium window that closes after sign-in.",
+                    "Opens a dedicated Brave or Chromium tab and uses the session you sign in to.",
                 );
                 ui.horizontal_wrapped(|ui| {
                     trigger(primary(ui, "Open sign-in window  ↗"), action, || {
-                        Action::ManagedSignIn
-                    });
-                    trigger(ui.button("Keep sign-in tab open"), action, || {
                         Action::SignInWithBrowserTab
+                    });
+                    trigger(ui.button("Try windowless connection"), action, || {
+                        Action::ManagedSignIn
                     });
                 });
             }
         });
+        if self.live.connection_diagnostics().is_some() {
+            trigger(ui.button("Copy connection diagnostics"), action, || {
+                Action::CopyConnectionDiagnostics
+            });
+        }
         if self.live.connected() {
             return;
         }

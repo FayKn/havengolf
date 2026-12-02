@@ -93,6 +93,7 @@ enum Action {
     SignInWithBrowserTab,
     StartPairing,
     CopyPairing,
+    CopyConnectionDiagnostics,
     SelectCollection(String),
     LoadEvidence(String),
     Disconnect,
@@ -309,6 +310,12 @@ impl App {
                 self.copy_pairing(ctx)?;
             }
             Action::CopyPairing => self.copy_pairing(ctx)?,
+            Action::CopyConnectionDiagnostics => {
+                if let Some(report) = self.live.connection_diagnostics() {
+                    ctx.copy_text(report);
+                    self.message = Some(("Connection diagnostics copied.".into(), false));
+                }
+            }
             Action::SelectCollection(id) => {
                 if self.page != Page::Portflow {
                     self.search.clear();
@@ -447,6 +454,8 @@ impl eframe::App for App {
                 && !self.live.handoff_in_progress()
                 && started.elapsed() > std::time::Duration::from_secs(45)
             {
+                self.live
+                    .record_connection_step("Timed out waiting for the browser companion");
                 self.live.stop();
                 self.managed_started = None;
                 self.manual_setup = true;

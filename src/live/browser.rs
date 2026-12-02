@@ -22,9 +22,10 @@ impl ManagedBrowser {
     pub fn prepare(data_dir: &Path) -> Result<Self> {
         let executable = locate()
             .context("Brave or Chromium was not found. Use an existing browser to connect.")?;
-        // The Portflow bridge changed protocol. A separate profile prevents a running
-        // pre-upgrade browser from silently reusing the old extension.
-        let root = data_dir.join("Portflow desktop browser");
+        // Keep this directory across compatible releases. Change it when a loaded
+        // companion can no longer handshake with the desktop. Chromium forwards
+        // new launches to the process that already owns the directory.
+        let root = data_dir.join("Portflow desktop browser v2");
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]

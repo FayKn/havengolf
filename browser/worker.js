@@ -157,7 +157,8 @@ async function managedPair(sender) {
   if (!await crypto.subtle.verify("HMAC", key, signature, text.encode(address))) return {};
   const pairing = { address, tabId: sender.tab.id, managed: true, background: Boolean(globalThis.havengolfWindowless) };
   const response = await post(pairing, { kind: "hello", protocol: 4, managed_browser: true });
-  if (response.status !== 204) return { message: "HavenGolf could not pair. Close this tab and check the connection settings in the app." };
+  if (response.status === 426) return { message: "This browser companion is out of date. Restart sign-in from the current HavenGolf app." };
+  if (response.status !== 204) return { message: "HavenGolf could not pair. Check Portflow connection in the app." };
   closeChannel();
   await chrome.storage.session.set({ pairing });
   return { proceed: true };
