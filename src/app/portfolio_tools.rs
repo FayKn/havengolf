@@ -904,7 +904,12 @@ fn pdf_view(ui: &mut Ui, preview: &mut Preview) {
     let height = (viewport - 28.0).max(85.0) * preview.zoom;
     let stride = height + ui.spacing().item_spacing.y;
     let mut scroll = egui::ScrollArea::both()
-        .id_salt(("pdf", &preview.evidence, preview.attachment))
+        .id_salt((
+            "pdf",
+            &preview.evidence,
+            &preview.version,
+            preview.attachment,
+        ))
         .max_height(viewport)
         .auto_shrink([false, false]);
     if previous || next {

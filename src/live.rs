@@ -738,8 +738,28 @@ impl Connection {
                 {
                     let (_, session) = self.native_probe.take().unwrap();
                     if result.is_ok() {
+                        let handoff = self.native_session.is_none();
                         self.native_session = Some(session);
                         self.record_connection_step("Desktop Portflow HTTP session verified");
+                        if handoff {
+                            // A browser read may have started before the desktop session was ready.
+                            // Reissue it under the verified scope so the cached list can appear now.
+                            if let Some(id) = self
+                                .pending_evidence
+                                .as_ref()
+                                .map(|pending| pending.id.clone())
+                            {
+                                let _ = self.load_evidence(id);
+                            }
+                            for (id, list) in &self.portfolio.evidence {
+                                if !list.partial
+                                    && let Some(cache) = self.cache("collection", id)
+                                    && cache.read("list.json", 4 * 1024 * 1024).is_none()
+                                {
+                                    cache.write_json("list.json", list);
+                                }
+                            }
+                        }
                     } else {
                         self.record_connection_step(
                             "Could not verify an independent Portflow HTTP session",

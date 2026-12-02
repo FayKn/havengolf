@@ -1858,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "havengolf"
-version = "0.0.15-nightly.1"
+version = "0.0.15-nightly.2"
 dependencies = [
  "anyhow",
  "axum",
