@@ -1858,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "havengolf"
-version = "0.0.16-nightly.2"
+version = "0.0.17-nightly.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1875,6 +1875,7 @@ dependencies = [
  "md5",
  "objc2-app-kit 0.3.2",
  "open",
+ "png",
  "reqwest",
  "rfd",
  "roxmltree",

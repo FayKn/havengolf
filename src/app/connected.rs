@@ -169,10 +169,49 @@ impl App {
                     } else {
                         muted(ui, format!("{} evidence items", list.entries.len()));
                     }
+                    egui::ComboBox::from_id_salt("evidence sort")
+                        .selected_text(match self.evidence_sort {
+                            EvidenceSort::Portflow => "Portflow order",
+                            EvidenceSort::Newest => "Newest version first",
+                            EvidenceSort::Oldest => "Oldest version first",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.evidence_sort,
+                                EvidenceSort::Portflow,
+                                "Portflow order",
+                            );
+                            ui.selectable_value(
+                                &mut self.evidence_sort,
+                                EvidenceSort::Newest,
+                                "Newest version first",
+                            );
+                            ui.selectable_value(
+                                &mut self.evidence_sort,
+                                EvidenceSort::Oldest,
+                                "Oldest version first",
+                            );
+                        });
+                    let mut entries: Vec<_> = list.entries.iter().collect();
+                    if self.evidence_sort != EvidenceSort::Portflow {
+                        entries.sort_by(|first, second| {
+                            match (first.latest_version_at, second.latest_version_at) {
+                                (Some(a), Some(b))
+                                    if self.evidence_sort == EvidenceSort::Newest =>
+                                {
+                                    b.cmp(&a)
+                                }
+                                (Some(a), Some(b)) => a.cmp(&b),
+                                (Some(_), None) => std::cmp::Ordering::Less,
+                                (None, Some(_)) => std::cmp::Ordering::Greater,
+                                (None, None) => std::cmp::Ordering::Equal,
+                            }
+                        });
+                    }
                     let collection_matches = matches(&selected.title);
                     let mut checking_goals = false;
                     let mut found = false;
-                    for item in &list.entries {
+                    for item in entries {
                         let found_in_metadata =
                             collection_matches || matches(&item.title) || matches(&item.format);
                         if !found_in_metadata {
@@ -213,6 +252,24 @@ impl App {
                                                         .truncate(),
                                                     )
                                                     .on_hover_text(&item.title);
+                                                    if let Some(date) = item
+                                                        .latest_version_at
+                                                        .and_then(|timestamp| {
+                                                            chrono::DateTime::from_timestamp(
+                                                                timestamp, 0,
+                                                            )
+                                                        })
+                                                    {
+                                                        ui.label(
+                                                            RichText::new(
+                                                                date.with_timezone(&chrono::Local)
+                                                                    .format("%d %b %Y")
+                                                                    .to_string(),
+                                                            )
+                                                            .color(MUTED)
+                                                            .size(12.0),
+                                                        );
+                                                    }
                                                     self.linked_goals.show(ui, &self.live, item);
                                                 });
                                             });

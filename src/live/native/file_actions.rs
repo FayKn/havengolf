@@ -605,8 +605,13 @@ impl Session {
             return Ok(capture);
         }
         let extension = file_extension(file);
+        let limit = if extension == "png" {
+            PNG_PREVIEW_LIMIT
+        } else {
+            ATTACHMENT_PREVIEW_LIMIT
+        };
         if let Some((cache, key)) = cached
-            && let Some(bytes) = cache.read(key, 24 * 1024 * 1024)
+            && let Some(bytes) = cache.read(key, limit as u64)
             && let Some(capture) = decode_attachment(&bytes, &extension, small)
         {
             return Ok(capture);
@@ -652,12 +657,14 @@ impl Session {
                 .filter_map(|key| preview.get(key)?.as_str())
                 .filter_map(storage_url)
             {
-                let Some(bytes) = storage
-                    .get(url)
-                    .send()
-                    .ok()
-                    .and_then(|response| read_body(response, 24 * 1024 * 1024))
-                else {
+                let Some(bytes) = storage.get(url).send().ok().and_then(|response| {
+                    let png = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| value.split(';').next() == Some("image/png"));
+                    read_body(response, if png { PNG_PREVIEW_LIMIT } else { limit })
+                }) else {
                     failed_download = true;
                     continue;
                 };
@@ -675,6 +682,10 @@ impl Session {
         Ok(capture)
     }
 }
+
+const ATTACHMENT_PREVIEW_LIMIT: usize = 24 * 1024 * 1024;
+const PNG_PREVIEW_LIMIT: usize = 96 * 1024 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn decode_attachment(bytes: &[u8], extension: &str, small: bool) -> Option<Capture> {
     let mut capture = Capture::default();
@@ -696,7 +707,14 @@ fn decode_attachment(bytes: &[u8], extension: &str, small: bool) -> Option<Captu
         }
         return capture.raster.is_some().then_some(capture);
     }
-    if let Some(raster) = decode_image(bytes, if small { 156 } else { 2600 }) {
+    let edge = if small {
+        156
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        4096
+    } else {
+        2600
+    };
+    if let Some(raster) = decode_image(bytes, edge) {
         capture.raster = Some(raster);
         return Some(capture);
     }
@@ -736,7 +754,9 @@ fn file_extension(file: &Value) -> String {
     .iter()
     .find_map(|path| file.pointer(path)?.as_str())
     .and_then(|name| name.rsplit_once('.'))
-    .map_or_else(String::new, |(_, extension)| extension.to_ascii_lowercase())
+    .map_or_else(String::new, |(_, extension)| {
+        extension.trim().to_ascii_lowercase()
+    })
 }
 
 fn render_image(bytes: &[u8]) -> Option<String> {
@@ -755,7 +775,11 @@ fn decode_image(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let image = match reader.decode() {
+        Ok(image) => image,
+        Err(_) if bytes.starts_with(PNG_SIGNATURE) => return decode_large_png(bytes, edge),
+        Err(_) => return None,
+    };
     Some(if image.width().max(image.height()) > edge {
         image
             .resize(edge, edge, image::imageops::FilterType::Lanczos3)
@@ -763,6 +787,87 @@ fn decode_image(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
     } else {
         image.into_rgba8()
     })
+}
+
+// Keep only the preview raster and the decoder's current scanline in memory.
+fn decode_large_png(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let mut reader = decoder.read_info().ok()?;
+    let (width, height) = reader.info().size();
+    if width.max(height) > 65_535 || u64::from(width) * u64::from(height) > 400_000_000 {
+        return None;
+    }
+    let channels = match reader.output_color_type() {
+        (color, png::BitDepth::Eight) => match color {
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            png::ColorType::Indexed => return None,
+        },
+        _ => return None,
+    };
+    let scale = f64::from(edge) / f64::from(width.max(height));
+    let out_width = (f64::from(width) * scale.min(1.0)).round().max(1.0) as u32;
+    let out_height = (f64::from(height) * scale.min(1.0)).round().max(1.0) as u32;
+    let sample = |index, from, to| {
+        ((2 * u64::from(index) + 1) * u64::from(from) / (2 * u64::from(to))) as u32
+    };
+    let xs: Vec<_> = (0..out_width)
+        .map(|x| sample(x, width, out_width))
+        .collect();
+    let ys: Vec<_> = (0..out_height)
+        .map(|y| sample(y, height, out_height))
+        .collect();
+    let mut image = image::RgbaImage::new(out_width, out_height);
+    // Adam7 scanlines cover different coordinates in each pass.
+    let passes: &[(u32, u32, u32, u32)] = if reader.info().interlaced {
+        &[
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ]
+    } else {
+        &[(0, 0, 1, 1)]
+    };
+    for &(x_start, y_start, x_step, y_step) in passes {
+        if x_start >= width {
+            continue;
+        }
+        let mut next_y = 0;
+        for y in (y_start..height).step_by(y_step as usize) {
+            let source = reader.next_row().ok()??;
+            while ys.get(next_y).is_some_and(|sample| *sample < y) {
+                next_y += 1;
+            }
+            if ys.get(next_y) != Some(&y) {
+                continue;
+            }
+            for (out_x, &x) in xs.iter().enumerate() {
+                if x < x_start || !(x - x_start).is_multiple_of(x_step) {
+                    continue;
+                }
+                let index = ((x - x_start) / x_step) as usize * channels;
+                let rgba = match *source.data().get(index..index + channels)? {
+                    [g] => [g, g, g, 255],
+                    [g, a] => [g, g, g, a],
+                    [r, g, b] => [r, g, b, 255],
+                    [r, g, b, a] => [r, g, b, a],
+                    _ => return None,
+                };
+                image.put_pixel(out_x as u32, next_y as u32, image::Rgba(rgba));
+            }
+        }
+    }
+    reader.finish().ok()?;
+    Some(image)
 }
 
 pub(in crate::live) fn render_pdf(bytes: &[u8], page_index: usize) -> Option<image::RgbaImage> {
@@ -1088,6 +1193,31 @@ fn read_office_xml(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, path: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_png_wider_than_the_full_image_decoder_limit() {
+        let mut bytes = Vec::new();
+        let width = 12_000;
+        let height = 60;
+        let mut image = vec![0_u8; width * height * 4];
+        for (index, pixel) in image.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if index % width < width / 2 {
+                pixel.copy_from_slice(&[21, 100, 110, 255]);
+            } else {
+                pixel.copy_from_slice(&[190, 80, 31, 127]);
+            }
+        }
+        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&image).unwrap();
+        writer.finish().unwrap();
+        let preview = decode_image(&bytes, 4096).unwrap();
+        assert_eq!(preview.dimensions(), (4096, 20));
+        assert_eq!(*preview.get_pixel(500, 7), image::Rgba([21, 100, 110, 255]));
+        assert_eq!(*preview.get_pixel(3500, 7), image::Rgba([190, 80, 31, 127]));
+    }
+
     use std::io::Write;
 
     fn office_file(entries: &[(&str, &str)]) -> Vec<u8> {

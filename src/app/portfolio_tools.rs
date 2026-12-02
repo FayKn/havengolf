@@ -602,12 +602,18 @@ impl App {
                         .on_hover_text("Zoom in")
                         .clicked()
                     {
-                        preview.zoom = (preview.zoom * 1.25).min(4.0);
+                        preview.zoom = (preview.zoom * 1.25).min(6.0);
                     }
                     if ui.button(format!("{CORNERS_OUT}  Fit")).clicked() {
                         preview.zoom = 1.0;
                     }
                 });
+            }
+            if ui.is_enabled() && ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+                let delta = ui.input(|input| input.zoom_delta());
+                if delta.is_finite() && delta > 0.0 && delta != 1.0 {
+                    preview.zoom = (preview.zoom * delta).clamp(0.5, 6.0);
+                }
             }
             let canvas_height = ui.available_height().max(130.0);
             if matches!(preview.document, Some(live::PreviewDocument::Pdf { .. })) {

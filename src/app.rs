@@ -42,6 +42,61 @@ enum Page {
     EvidencePreview,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum EvidenceSort {
+    #[default]
+    Portflow,
+    Newest,
+    Oldest,
+}
+
+#[derive(Default)]
+struct BackSwipe {
+    distance: f32,
+    last_event: f64,
+}
+
+impl BackSwipe {
+    fn update(&mut self, input: &egui::InputState, enabled: bool) -> bool {
+        if input.pointer.button_pressed(egui::PointerButton::Extra1) {
+            self.distance = 0.0;
+            return true;
+        }
+        if !enabled
+            || input.modifiers.any()
+            || input.pointer.any_down()
+            || input.zoom_delta() != 1.0
+        {
+            self.distance = 0.0;
+            return false;
+        }
+        if input.time - self.last_event > 0.22 {
+            self.distance = 0.0;
+        }
+        for event in &input.raw.events {
+            if let egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                ..
+            } = event
+            {
+                if delta.x > delta.y.abs() * 1.6 {
+                    self.distance += delta.x;
+                    self.last_event = input.time;
+                } else if delta.y.abs() > 0.0 || delta.x < 0.0 {
+                    self.distance = 0.0;
+                }
+            }
+        }
+        if self.distance >= 90.0 {
+            self.distance = 0.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 enum Action {
     CollectionFeedback,
     UpdateChannel(update::Channel),
@@ -83,6 +138,8 @@ pub struct App {
     data_dir: Option<PathBuf>,
     page: Page,
     search: String,
+    evidence_sort: EvidenceSort,
+    back_swipe: BackSwipe,
     message: Option<(String, bool)>,
 }
 
@@ -168,6 +225,8 @@ impl App {
             data_dir,
             page: Page::Portflow,
             search: String::new(),
+            evidence_sort: EvidenceSort::default(),
+            back_swipe: BackSwipe::default(),
             message: None,
         };
         app.live.cache_directory = app.data_dir.clone();
@@ -404,6 +463,23 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let modal_open = self.upload_dialog.is_some();
+        if !modal_open && !self.feedback_panel.sending() && self.page != Page::Portflow {
+            let at_fit = self.preview.as_ref().is_none_or(|preview| {
+                preview.zoom <= 1.0
+                    && !matches!(preview.document, Some(live::PreviewDocument::Sheets(_)))
+            });
+            let back = ctx.input(|input| self.back_swipe.update(input, at_fit));
+            if back {
+                let page = match self.page {
+                    Page::Connect | Page::Updates => Page::Preferences,
+                    _ => Page::Portflow,
+                };
+                let _ = self.apply(Action::Page(page), ctx);
+            }
+        } else {
+            self.back_swipe.distance = 0.0;
+        }
+
         let focus_search = !modal_open && !self.feedback_panel.sending() && search_shortcut(ctx);
         if focus_search && self.page != Page::Portflow {
             let _ = self.apply(Action::Page(Page::Portflow), ctx);
@@ -679,4 +755,38 @@ fn card(ui: &mut Ui, color: Color32, content: impl FnOnce(&mut Ui)) {
 
 fn empty(ui: &mut Ui, description: &str) {
     card(ui, SURFACE, |ui| muted(ui, description));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_swipe_accumulates_horizontal_travel_and_preserves_panning() {
+        let ctx = egui::Context::default();
+        let mut swipe = BackSwipe::default();
+        let mut frame = |time, delta, enabled| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut back = false;
+            let _ = ctx.run(input, |ctx| {
+                back = ctx.input(|input| swipe.update(input, enabled))
+            });
+            back
+        };
+
+        assert!(!frame(1.0, egui::vec2(50.0, 3.0), true));
+        assert!(frame(1.1, egui::vec2(45.0, 0.0), true));
+        assert!(!frame(1.2, egui::vec2(105.0, 80.0), true));
+        assert!(!frame(1.3, egui::vec2(105.0, 0.0), false));
+        assert!(!frame(1.4, egui::vec2(50.0, 0.0), true));
+        assert!(!frame(1.8, egui::vec2(50.0, 0.0), true));
+    }
 }

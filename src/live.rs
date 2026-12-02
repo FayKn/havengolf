@@ -52,6 +52,8 @@ pub struct PortflowRecord {
     pub format: String,
     #[serde(default)]
     pub goals: Option<Vec<String>>,
+    #[serde(default)]
+    pub latest_version_at: Option<i64>,
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,6 @@
 [package]
 name = "havengolf"
-version = "0.0.16-nightly.2"
+version = "0.0.17-nightly.1"
 edition = "2024"
 description = "A desktop workspace for learning portfolios"
 
@@ -23,6 +23,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 hmac = "0.12"
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
 semver = "1"
 flate2 = "1"
 tar = "0.4"

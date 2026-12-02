@@ -1,5 +1,5 @@
-Click an evidence card to open its preview and feedback side by side.
+Large PNG attachments, including wide draw.io exports, now preview in HavenGolf.
 
-- Drag the divider to resize feedback. Replies open automatically, including nested replies.
-- Search evidence titles and linked goals. The LEF badge for **Kwalitatief product maken** now shows a microscope.
-- **Edit evidence** is available from the evidence page.
+- Pinch to zoom in image and PDF previews. Swipe right at fit size or use the mouse Back button to return to the collection.
+- Evidence cards show the latest Portflow version date. Sort by newest or oldest version.
+- Nightly publishes macOS packages for Apple silicon, plus x64 and ARM64 packages for Linux and Windows.

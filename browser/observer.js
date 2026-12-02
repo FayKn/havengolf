@@ -47,7 +47,10 @@
       attributes.display_name || version?.title || version?.name || record.title || record.name);
     if (!title) return null;
     const format = text(attributes.evidenceType || attributes.evidence_type || attributes.type || version?.type, 55);
-    return { id, title, format };
+    const timestamp = Date.parse(attributes.latestVersionCreatedAt ?? attributes.latest_version_created_at ??
+      record.latestVersionCreatedAt ?? record.latest_version_created_at ?? version?.createdAt ?? version?.created_at);
+    return { id, title, format, ...(isEvidence && Number.isFinite(timestamp)
+      ? { latest_version_at: Math.floor(timestamp / 1000) } : {}) };
   }
 
   function records(body, isEvidence) {

@@ -412,11 +412,25 @@ fn evidence_record(row: &Value) -> Option<PortflowRecord> {
                 })
                 .collect()
         });
+    let latest_version_at = [
+        attrs.get("latest_version_created_at"),
+        attrs.get("latestVersionCreatedAt"),
+        row.get("latest_version_created_at"),
+        row.get("latestVersionCreatedAt"),
+        version.get("created_at"),
+        version.get("createdAt"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .find_map(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+    .map(|date| date.timestamp());
     Some(PortflowRecord {
         id,
         title,
         format,
         goals,
+        latest_version_at,
     })
 }
 
@@ -424,6 +438,21 @@ fn evidence_record(row: &Value) -> Option<PortflowRecord> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_latest_version_dates_and_ignores_evidence_creation_date() {
+        let row = json!({"evidence": {"id": 31, "name": "Fixture", "latest_version_created_at": "2026-12-01T22:00:00+01:00",
+            "latest_version": {"created_at": "2026-10-01T10:00:00Z"}}});
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-12-01T21:00:00Z")
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            evidence_record(&row).unwrap().latest_version_at,
+            Some(expected)
+        );
+        let old = json!({"evidence": {"id": 31, "name": "Fixture", "created_at": "2026-01-01T10:00:00Z"}});
+        assert_eq!(evidence_record(&old).unwrap().latest_version_at, None);
+    }
 
     #[test]
     fn pagination_keeps_the_credential_on_the_current_collection() {

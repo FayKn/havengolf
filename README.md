@@ -26,9 +26,9 @@ Canvas launches Portflow. Once Portflow accepts a direct HTTPS request, HavenGol
 
 Select a collection from the top bar. Choose **Upload evidence**, add one or more files, then confirm the title, destination, and any goals. Each file can be up to 10 MiB, with up to 50 MiB total per upload. Use **Edit evidence** on the evidence page to attach files to a new Portflow version or change its linked goals. Earlier versions stay in Portflow.
 
-Click an evidence card to open its preview and feedback. Use the preview to switch between attachments and Portflow versions. Scroll through a PDF or use the arrow keys to move between pages. Read formatted free-text documents, zoom into images and PDF pages, browse Excel worksheets, and preview Word documents and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. HavenGolf can also show DOCX text and basic first-slide layout for PPTX files.
+Click an evidence card to open its preview and feedback. Use the preview to switch between attachments and Portflow versions. Scroll through a PDF or use the arrow keys to move between pages. Pinch to zoom images and PDFs. Swipe right at fit size or use the mouse Back button to return to the collection. Read formatted free-text documents, zoom into images and PDF pages, browse Excel worksheets, and preview Word documents and the first slide of a PowerPoint. Word and PowerPoint use Portflow’s converted preview when available. HavenGolf can also show DOCX text and basic first-slide layout for PPTX files.
 
-Evidence rows show linked goals and reuse locally cached thumbnails. Press **/** to search evidence titles and linked goals. Evidence lists and viewed attachments are cached for up to seven days. If Portflow has a newer version than the one on screen, select **Use latest version**.
+Evidence rows show their latest version date and linked goals. Use the sort menu to order by newest or oldest version. Thumbnails are cached locally. Press **/** to search evidence titles and linked goals. Evidence lists and viewed attachments are cached for up to seven days. If Portflow has a newer version than the one on screen, select **Use latest version**.
 
 Drag the divider on an evidence page to resize its feedback panel. Use **Collection feedback** for feedback on the collection. Replies open automatically in both views. **Ask for feedback** lets you choose people who already have access. HavenGolf remembers whether the collection feedback panel was open.
 
@@ -47,7 +47,7 @@ To publish a nightly build, use matching Cargo version and Git tag with a SemVer
 ## Desktop packages
 
 - **Linux** · Run the executable named havengolf. The package targets Ubuntu 22.04 or compatible systems, needs a graphical desktop with OpenGL and uses the desktop portal for file dialogs. Minimal X11 installations also need the libxkbcommon-x11-0 runtime package.
-- **macOS 12 or later** · Open HavenGolf.app. macOS may require approval in System Settings → Privacy & Security because the testing bundle is ad hoc signed.
+- **Apple silicon with macOS 12 or later** · Open HavenGolf.app. macOS may require approval in System Settings → Privacy & Security because the testing bundle is ad hoc signed.
 - **Windows** · Open HavenGolf.exe. This testing executable has no Authenticode signature.
 
 Build from source with stable Rust and `cargo run --locked`. The browser companion source is in the `browser` folder. Fira Sans and Instrument Serif are distributed under their included SIL Open Font Licenses.
