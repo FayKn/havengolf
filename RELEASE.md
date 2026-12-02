@@ -1,7 +1,7 @@
-Keep browsing Portflow after closing the sign-in tab.
+Upload and preview evidence with the sign-in tab closed.
 
-- HavenGolf verifies the Portflow session with a direct HTTPS request, then uses it to load evidence independently of the browser.
+- The dedicated sign-in tab closes automatically when the desktop session is ready.
+- Upload directly to a selected collection and preview images, text, and the first page of a PDF inside HavenGolf.
 - The Portflow credential stays in memory. Closing HavenGolf clears it.
-- Rendered file previews and uploads continue to use a paired Portflow tab.
 
-The managed browser uses a new profile. For an existing browser, load the updated companion from this release.
+The managed browser can reuse the profile from 0.0.10.

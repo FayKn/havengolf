@@ -38,7 +38,7 @@ impl Command {
 pub struct Upload {
     pub title: String,
     pub filename: String,
-    bytes: Arc<[u8]>,
+    pub(super) bytes: Arc<[u8]>,
 }
 
 impl Upload {
@@ -98,7 +98,7 @@ impl MediaError {
             }
             Self::Preview => "Portflow couldn’t render a preview for this evidence.",
             Self::Session => {
-                "The connected tab couldn’t complete the request. Reconnect Portflow and try again."
+                "The Portflow session couldn’t complete the request. Sign in again and retry."
             }
         }
     }
@@ -126,6 +126,31 @@ impl Connection {
         let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let collection_title = self.collection_title(&collection)?.to_owned();
         let request_id = uuid::Uuid::new_v4().simple().to_string();
+        if let Some(session) = self.native_session.clone() {
+            let portfolio = self
+                .portfolio
+                .id
+                .clone()
+                .context("Open your Portflow portfolio first")?;
+            let target = collection.clone();
+            let id = request_id.clone();
+            bridge.run_native(move |cancelled| {
+                match session.upload(&portfolio, &target, upload, cancelled) {
+                    Ok(()) => super::Event::PortflowUploaded { request_id: id },
+                    Err(reason) => super::Event::PortflowMediaError {
+                        request_id: id,
+                        reason,
+                    },
+                }
+            })?;
+            self.media = Some(MediaOperation {
+                id: request_id,
+                collection,
+                upload: true,
+                since: Instant::now(),
+            });
+            return Ok(());
+        }
         {
             let mut slot = bridge
                 .upload
@@ -166,6 +191,31 @@ impl Connection {
             .clone();
         let bridge = self.bridge.as_ref().context("Connect to Portflow first")?;
         let request_id = uuid::Uuid::new_v4().simple().to_string();
+        if let Some(session) = self.native_session.clone() {
+            let portfolio = self
+                .portfolio
+                .id
+                .clone()
+                .context("Open your Portflow portfolio first")?;
+            let id = request_id.clone();
+            bridge.run_native(move |_| match session.preview(&portfolio, &evidence) {
+                Ok(capture) => super::Event::PortflowPreview {
+                    request_id: id,
+                    capture,
+                },
+                Err(reason) => super::Event::PortflowMediaError {
+                    request_id: id,
+                    reason,
+                },
+            })?;
+            self.media = Some(MediaOperation {
+                id: request_id,
+                collection,
+                upload: false,
+                since: Instant::now(),
+            });
+            return Ok(title);
+        }
         bridge.queue(Command::Preview {
             request_id: request_id.clone(),
             collection_id: collection.clone(),
@@ -195,8 +245,8 @@ impl Connection {
 
     fn ensure_media(&self, collection: &str) -> Result<()> {
         ensure!(
-            self.browser_media_available(),
-            "Open and pair a Portflow browser tab to preview or upload files"
+            self.media_available(),
+            "Sign in to Portflow to preview or upload files"
         );
         ensure!(
             !self.media_busy(),

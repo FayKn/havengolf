@@ -68,4 +68,6 @@ In the same tab, the companion observes allowlisted Portflow GET responses insid
 
 ## Desktop requests after closing the tab
 
-The updated companion observes the Portflow authorization header on a successful current-user request from the paired Portflow frame. HavenGolf verifies that credential against the same production host before enabling direct evidence reads. The credential stays in memory and requests carry it only to that host. Media actions still use the Portflow frame while a tab is paired.
+The updated companion observes the Portflow authorization header on a successful current-user request from the paired Portflow frame. HavenGolf verifies that credential against the same production host before enabling desktop requests and closing its dedicated sign-in tab. The credential stays in memory and requests carry it only to that host.
+
+The Portflow web client reserves a blob at `/api/v1/direct-uploads`, puts the file at the signed storage URL, and creates the evidence at `/api/v1/portfolios/{portfolio}/evidence` with the selected collection ID. HavenGolf follows that sequence and keeps the Portflow credential off storage requests. The preview adapter reads the latest evidence version and its file preview URL, then renders the file locally.

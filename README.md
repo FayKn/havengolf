@@ -6,11 +6,11 @@ A Rust desktop workspace for Hogeschool Utrecht Open-ICT. Browse your Portflow c
 
 1. Download and extract the archive for your system from [GitHub Releases](https://github.com/FayKn/havengolf/releases).
 2. Open HavenGolf and select **Sign in with HU**. HavenGolf finds Brave or Chromium and opens a dedicated browser window with the companion already loaded.
-3. Complete the institution’s normal sign-in. When HavenGolf says you can close the sign-in tab, you can quit the browser and continue browsing collections and loading evidence in the desktop app.
+3. Complete the institution’s normal sign-in. HavenGolf verifies the desktop session, closes its dedicated sign-in tab, and opens **Portfolio**.
 
-Uploads and rendered file previews still use the paired Portflow tab. Keep it open for those actions, or reconnect it when needed. **Disconnect** in HavenGolf ends the desktop connection and clears the portfolio session from memory.
+Uploads, collections, and evidence previews work directly in HavenGolf once the desktop session is ready. **Disconnect** clears the session from memory. If Portflow expires the credential, sign in again.
 
-This version uses an updated companion in a new dedicated profile. The first launch may require HU sign-in. **Copy connection diagnostics** in Portflow connection copies the app version, platform, and connection stages. The report is shared only when you paste it.
+**Copy connection diagnostics** in Portflow connection copies the app version, platform, and connection stages. The report is shared only when you paste it.
 
 ### Connect through an existing browser
 
@@ -24,7 +24,7 @@ Use this option if Brave or Chromium is unavailable or you prefer to reuse your 
 
 Canvas launches Portflow. Once Portflow accepts a direct HTTPS request, HavenGolf can keep loading evidence with the Portflow credential held in memory. Requests are limited to Portflow’s two production hosts. Browser cookies and HU credentials stay in the browser. Closing HavenGolf or selecting **Disconnect** clears the session. If Portflow expires the credential, sign in again.
 
-To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title and destination. HavenGolf uses the selected collection’s file form in Portflow. Choose **Preview** to see an image or the first rendered view of a document, or read selectable text for text evidence. Use the Portflow site to browse an entire multi-page document.
+To add file evidence, select a collection, choose **Upload file evidence**, pick a file up to 10 MiB, and confirm the title and destination. HavenGolf uploads the file to the storage location returned by Portflow and creates an evidence item in the selected collection. Choose **Preview** to see an image, the first page of a PDF, or selectable text when available.
 
 Choose your preferred landing collection in **Settings → General → Primary collection**.
 

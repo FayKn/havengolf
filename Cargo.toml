@@ -1,6 +1,6 @@
 [package]
 name = "havengolf"
-version = "0.0.10-nightly.1"
+version = "0.0.11-nightly.1"
 edition = "2024"
 description = "A desktop workspace for learning portfolios"
 
@@ -27,3 +27,5 @@ semver = "1"
 flate2 = "1"
 tar = "0.4"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+hayro = "0.9"
+md5 = "0.8"

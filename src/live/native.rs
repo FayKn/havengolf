@@ -12,6 +12,7 @@ use reqwest::{
 use serde_json::Value;
 use url::Url;
 
+mod file_actions;
 use super::{EvidenceError, EvidenceList, EvidenceRequest, PortflowRecord};
 
 #[derive(Clone)]
@@ -62,6 +63,7 @@ impl Session {
     fn client() -> Result<Client, EvidenceError> {
         Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(8))
             .build()
             .map_err(|_| EvidenceError::Request)

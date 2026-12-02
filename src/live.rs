@@ -190,12 +190,17 @@ impl Portfolio {
 }
 
 enum BrowserMode {
-    SignIn { windowless: bool },
+    SignIn {
+        windowless: bool,
+    },
     Closing(Instant),
     Connecting(Instant),
     Background,
     EndingBackground(Instant),
-    BrowserTab { monitor_exit: bool },
+    BrowserTab {
+        monitor_exit: bool,
+        close_requested: bool,
+    },
 }
 
 struct BrowserSession {
@@ -323,12 +328,12 @@ impl Connection {
         self.connected() && !self.browser_closed
     }
 
-    pub fn can_close_browser(&self) -> bool {
-        self.native_session.is_some() && self.can_show_browser()
+    pub fn media_available(&self) -> bool {
+        self.connected() && (self.native_session.is_some() || !self.browser_closed)
     }
 
-    pub fn browser_tab_is_closed(&self) -> bool {
-        self.browser_closed
+    pub fn can_close_browser(&self) -> bool {
+        self.native_session.is_some() && self.can_show_browser()
     }
 
     fn browser_tab_closed(&mut self) {
@@ -339,7 +344,7 @@ impl Connection {
         self.browser_closed = true;
         self.managed = None;
         self.clear_requests();
-        if self.media_busy() {
+        if self.native_session.is_none() && self.media_busy() {
             self.clear_media();
             self.media_result = Some(MediaResult::Failed(MediaError::Session));
         }
@@ -389,6 +394,8 @@ impl Connection {
     }
 
     fn poll_browser(&mut self, ctx: &eframe::egui::Context) -> Result<()> {
+        let ready_to_close =
+            self.native_session.is_some() && self.portfolio.id.is_some() && !self.media_busy();
         let Some(session) = self.managed.as_mut() else {
             return Ok(());
         };
@@ -406,6 +413,7 @@ impl Connection {
                 } else {
                     session.mode = BrowserMode::BrowserTab {
                         monitor_exit: !exited,
+                        close_requested: false,
                     };
                 }
             }
@@ -443,8 +451,22 @@ impl Connection {
                     "HU requires verification in a browser window. Pair an existing Portflow tab or use Open sign-in window."
                 );
             }
-            BrowserMode::BrowserTab { monitor_exit: true } | BrowserMode::Background if exited => {
+            BrowserMode::BrowserTab {
+                monitor_exit: true, ..
+            }
+            | BrowserMode::Background
+                if exited =>
+            {
                 self.browser_tab_closed();
+            }
+            BrowserMode::BrowserTab {
+                ref mut close_requested,
+                ..
+            } if ready_to_close && !*close_requested => {
+                if let Some(bridge) = &self.bridge {
+                    bridge.queue(Command::CloseSignInTab)?;
+                    *close_requested = true;
+                }
             }
             BrowserMode::Connecting(_) if exited => {
                 anyhow::bail!("The windowless browser closed. Connect using a browser tab.");

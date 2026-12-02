@@ -99,7 +99,7 @@ impl App {
             muted(ui, format!("Signed in as {name}"));
         }
         if self.live.can_close_browser() {
-            muted(ui, "You can close the sign-in tab and keep browsing here.");
+            muted(ui, "The desktop session is ready.");
         }
         let entries = portfolio.collection_records();
         let entries = entries
@@ -161,15 +161,12 @@ impl App {
                 let evidence = portfolio.evidence.get(&selected.id);
                 trigger(
                     ui.add_enabled(
-                        !self.live.media_busy() && self.live.browser_media_available(),
+                        !self.live.media_busy() && self.live.media_available(),
                         egui::Button::new("Upload file evidence"),
                     ),
                     current_action,
                     || Action::PickUpload(selected.id.clone()),
                 );
-                if self.live.browser_tab_is_closed() {
-                    muted(ui, "Pair a Portflow tab to preview or upload files.");
-                }
                 if self.live.media_busy() && self.preview.is_none() {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -228,7 +225,7 @@ impl App {
                             });
                             trigger(
                                 ui.add_enabled(
-                                    !self.live.media_busy() && self.live.browser_media_available(),
+                                    !self.live.media_busy() && self.live.media_available(),
                                     egui::Button::new("Preview"),
                                 ),
                                 current_action,
@@ -287,11 +284,6 @@ impl App {
                             Action::ShowBrowser
                         });
                     }
-                    if self.live.browser_tab_is_closed() {
-                        trigger(ui.button("Reconnect for file actions"), action, || {
-                            Action::SignInWithBrowserTab
-                        });
-                    }
                     trigger(ui.button("Disconnect"), action, || Action::Disconnect);
                 });
             } else if self.managed_started.is_some() {
@@ -320,7 +312,7 @@ impl App {
                 ui.label(editorial("Sign in with HU", 34.0));
                 muted(
                     ui,
-                    "Opens a dedicated Brave or Chromium tab and uses the session you sign in to.",
+                    "The dedicated sign-in tab closes when the desktop session is ready.",
                 );
                 ui.horizontal_wrapped(|ui| {
                     trigger(primary(ui, "Open sign-in window  ↗"), action, || {
