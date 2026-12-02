@@ -193,17 +193,15 @@ impl App {
                         ui.separator();
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(FILE).size(20.0).color(MUTED));
-                            ui.allocate_ui_with_layout(
-                                egui::vec2((ui.available_width() - 194.0).max(85.0), 42.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    ui.add(egui::Label::new(display(&item.title, 16.0)).truncate())
-                                        .on_hover_text(&item.title);
-                                    if !item.format.is_empty() {
-                                        muted(ui, &item.format);
-                                    }
-                                },
-                            );
+                            let title_width = (ui.available_width() - 194.0).max(85.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(title_width);
+                                ui.add(egui::Label::new(display(&item.title, 16.0)).truncate())
+                                    .on_hover_text(&item.title);
+                                if !item.format.is_empty() {
+                                    muted(ui, &item.format);
+                                }
+                            });
                             trigger(
                                 ui.add_enabled(
                                     !self.live.media_busy() && self.live.media_available(),

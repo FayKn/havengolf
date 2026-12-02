@@ -367,10 +367,13 @@ impl App {
                                             {
                                                 remove = Some(index);
                                             }
-                                            muted(
-                                                ui,
-                                                format!("{:.1} KiB", file.size() as f32 / 1024.0),
-                                            );
+                                            let bytes = file.size();
+                                            let size = if bytes < 1024 {
+                                                format!("{bytes} B")
+                                            } else {
+                                                format!("{:.1} KiB", bytes as f32 / 1024.0)
+                                            };
+                                            muted(ui, size);
                                         },
                                     );
                                 });
@@ -470,32 +473,35 @@ impl App {
                     let canvas_height = (ctx.screen_rect().height() - 315.0).max(130.0);
                     ui.label(editorial(&preview.title, 37.0));
                     if !preview.attachments.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(PAPERCLIP).color(MUTED));
-                            egui::ComboBox::from_id_salt("evidence attachment")
-                                .selected_text(
-                                    preview
-                                        .attachments
-                                        .get(preview.attachment)
-                                        .map_or("Attachments", String::as_str),
-                                )
-                                .width((ui.available_width() - 112.0).clamp(130.0, 450.0))
-                                .truncate()
-                                .show_ui(ui, |ui| {
-                                    for (index, name) in preview.attachments.iter().enumerate() {
-                                        ui.add_enabled_ui(!self.live.media_busy(), |ui| {
-                                            ui.selectable_value(&mut selected, index, name);
-                                        });
-                                    }
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(PAPERCLIP).color(MUTED))
+                                .on_hover_text("Attachments");
+                            egui::ScrollArea::horizontal()
+                                .id_salt("evidence attachments")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (index, name) in preview.attachments.iter().enumerate()
+                                        {
+                                            let mut characters = name.chars();
+                                            let mut label: String =
+                                                characters.by_ref().take(35).collect();
+                                            if characters.next().is_some() {
+                                                label.push('…');
+                                            }
+                                            let tab = egui::SelectableLabel::new(
+                                                index == selected,
+                                                label,
+                                            );
+                                            if ui
+                                                .add_enabled(!self.live.media_busy(), tab)
+                                                .on_hover_text(name)
+                                                .clicked()
+                                            {
+                                                selected = index;
+                                            }
+                                        }
+                                    });
                                 });
-                            muted(
-                                ui,
-                                format!(
-                                    "{} of {}",
-                                    preview.attachment + 1,
-                                    preview.attachments.len()
-                                ),
-                            );
                         });
                     }
                     ui.separator();
