@@ -86,12 +86,12 @@ impl LinkedGoals {
                         if name.chars().count() > 26 {
                             label.push('…');
                         }
-                        ui.label(
+                        let response = ui.label(
                             RichText::new(format!("{TARGET}  {label}"))
                                 .size(13.0)
                                 .background_color(SOFT),
-                        )
-                        .on_hover_text(name);
+                        );
+                        goal_tooltip(ui, &response, name);
                     }
                     continue;
                 };
@@ -142,8 +142,20 @@ impl LinkedGoals {
                         INK,
                     );
                 }
-                response.on_hover_text(description);
+                goal_tooltip(ui, &response, &description);
             }
+        });
+    }
+}
+
+fn goal_tooltip(ui: &Ui, badge: &egui::Response, description: &str) {
+    // The card owns the click. Use the badge rectangle so it still owns its tooltip.
+    if ui.is_enabled()
+        && ui.rect_contains_pointer(badge.rect)
+        && !ui.input(|input| input.pointer.any_down())
+    {
+        egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), badge.id, |ui| {
+            ui.label(description);
         });
     }
 }

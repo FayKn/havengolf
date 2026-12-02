@@ -187,30 +187,41 @@ impl App {
                         }
                         found = true;
                         ui.push_id(&item.id, |ui| {
-                            let row = Frame::new()
-                                .fill(PAPER)
-                                .stroke(Stroke::new(1.0_f32, LINE))
-                                .corner_radius(6)
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        self.thumbnails.show(ui, &self.live, item);
-                                        ui.vertical(|ui| {
-                                            ui.add(
-                                                egui::Label::new(display(&item.title, 16.0))
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(&item.title);
-                                            self.linked_goals.show(ui, &self.live, item);
+                            let enabled = !self.live.media_busy() && self.live.media_available();
+                            let sense = if enabled {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            };
+                            let response = ui
+                                .scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+                                    Frame::new()
+                                        .fill(PAPER)
+                                        .stroke(Stroke::new(1.0_f32, LINE))
+                                        .corner_radius(6)
+                                        .inner_margin(Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                self.thumbnails.show(ui, &self.live, item);
+                                                ui.vertical(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(display(
+                                                            &item.title,
+                                                            16.0,
+                                                        ))
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&item.title);
+                                                    self.linked_goals.show(ui, &self.live, item);
+                                                });
+                                            });
                                         });
-                                    });
-                                });
-                            if !self.live.media_busy() && self.live.media_available() {
-                                let response = row
-                                    .response
-                                    .interact(egui::Sense::click())
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                })
+                                .response;
+                            if enabled {
+                                let response =
+                                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 response.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::WidgetType::Button,
@@ -218,7 +229,7 @@ impl App {
                                         &item.title,
                                     )
                                 });
-                                if response.hovered() || response.has_focus() {
+                                if response.contains_pointer() || response.has_focus() {
                                     ui.painter().rect_stroke(
                                         response.rect,
                                         6,
